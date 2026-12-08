@@ -1,0 +1,73 @@
+{
+  "agentCards": [
+    {
+      "agentId": "cn.afterloe.ailocalmusic.music",
+      "name": "AI本地音乐",
+      "description": "面向本地音乐库的小艺智能体：可以查询本地歌曲、按听歌偏好推荐歌曲，并把推荐结果写入应用的 AI 推荐。",
+      "provider": {
+        "organization": "AILocalMusic",
+        "url": "https://developer.huawei.com/consumer/cn/"
+      },
+      "version": "1.0.0",
+      "documentationUrl": "https://developer.huawei.com/consumer/cn/",
+      "capabilities": {
+        "streaming": false,
+        "pushNotifications": false,
+        "stateTransitionHistory": true,
+        "extendedAgentCard": false
+      },
+      "defaultInputModes": ["text/plain", "application/json"],
+      "defaultOutputModes": ["text/plain", "application/json"],
+      "skills": [
+        {
+          "id": "local_songs",
+          "name": "获取本地歌曲",
+          "description": "读取用户本机音乐库中的歌曲列表，返回歌曲ID、标题、艺术家、专辑、时长、收藏状态和播放次数。",
+          "tags": ["本地歌曲", "音乐库", "歌单"],
+          "examples": [
+            "我本地有哪些歌",
+            "列出我的本地歌曲",
+            "读取我的本地歌单"
+          ],
+          "inputModes": ["text/plain"],
+          "outputModes": ["application/json"]
+        },
+        {
+          "id": "recommend_songs",
+          "name": "推荐歌曲",
+          "description": "根据用户本机听歌偏好和最近播放记录，从本地音乐库中推荐歌曲，并写入应用的 AI 推荐。",
+          "tags": ["推荐", "听歌", "音乐"],
+          "examples": [
+            "根据我的口味推荐20首歌",
+            "小艺帮我推荐点歌",
+            "换一批新鲜的推荐"
+          ],
+          "inputModes": ["text/plain"],
+          "outputModes": ["application/json", "text/plain"]
+        },
+        {
+          "id": "save_recommendations",
+          "name": "保存推荐",
+          "description": "接收小艺生成的推荐歌曲 JSON（歌曲ID或标题加艺术家），匹配本地音乐库并写入应用的 AI 推荐。",
+          "tags": ["保存推荐", "写入AI推荐"],
+          "examples": [
+            "把这10首歌保存到AI推荐",
+            "写入推荐结果"
+          ],
+          "inputModes": ["application/json", "text/plain"],
+          "outputModes": ["text/plain", "application/json"]
+        }
+      ],
+      "iconUrl": "https://developer.huawei.com/consumer/cn/assets/logo.png",
+      "category": "娱乐",
+      "type": "APP",
+      "appInfo": {
+        "bundleName": "cn.afterloe.ailocalmusic",
+        "moduleName": "entry",
+        "abilityName": "MusicAgentAbility",
+        "deviceTypes": ["phone"],
+        "minAppVersion": "1.0.0"
+      }
+    }
+  ]
+}

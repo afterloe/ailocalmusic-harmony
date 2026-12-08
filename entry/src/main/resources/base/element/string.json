@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "module description"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "description"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "AI本地音乐播放器"
+    },
+    {
+      "name": "agent_label",
+      "value": "AI本地音乐智能体"
+    },
+    {
+      "name": "backup_label",
+      "value": "AI本地音乐备份"
+    },
+    {
+      "name": "form_display_name",
+      "value": "AI 本地音乐卡片"
+    },
+    {
+      "name": "form_desc",
+      "value": "显示当前播放歌曲与播放控制，可添加到桌面或负一屏。"
+    },
+    {
+      "name": "recommend_form_display_name",
+      "value": "AI 推荐 30 首"
+    },
+    {
+      "name": "recommend_form_desc",
+      "value": "一键生成 30 首 AI 推荐，写入歌单并直接播放。"
+    }
+  ]
+}
