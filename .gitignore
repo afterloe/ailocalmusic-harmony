@@ -1,0 +1,44 @@
+# dependencies
+/node_modules
+/oh_modules
+
+# local IDE / SDK paths
+/local.properties
+/.idea
+/.clangd
+/.clang-format
+/.clang-tidy
+.cxx
+/.appanalyzer
+/.cache
+
+# build output
+/build
+**/build
+/.hvigor
+**/.test
+/dfx-reports
+
+# local temp
+/.tmp
+
+# signing material and secrets — never commit
+/signing/
+/.sign/
+keystore-password.txt
+*.p12
+*.p7b
+*.csr
+*.cer
+*.key
+*.jks
+*.keystore
+/release/签名请求/
+
+# release binaries (use GitHub Releases)
+/release/artifacts/*.hap
+/release/artifacts/*.app
+/release/artifacts/*.hsp
+
+# logs
+*.log

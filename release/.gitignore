@@ -1,0 +1,20 @@
+# 发布证书/密钥/密码，禁止提交
+*.p12
+*.cer
+*.p7b
+*.key
+*.jks
+*.keystore
+secrets/
+signing/
+
+# 本地构建产物（如需保留可移除）
+build/
+entry/build/
+*.app
+*.hap
+*.hsp
+
+# 临时日志/截图
+*.log
+screenshots/drafts/*.png

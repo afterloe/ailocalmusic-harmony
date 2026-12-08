@@ -1,0 +1,112 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#F5F5F7"
+    },
+    {
+      "name": "music_text_primary",
+      "value": "#1B1B1F"
+    },
+    {
+      "name": "music_text_secondary",
+      "value": "#8A8A8E"
+    },
+    {
+      "name": "music_text_body",
+      "value": "#5A5A60"
+    },
+    {
+      "name": "music_text_tertiary",
+      "value": "#B0B0B6"
+    },
+    {
+      "name": "music_star",
+      "value": "#F5A623"
+    },
+    {
+      "name": "music_danger",
+      "value": "#E84026"
+    },
+    {
+      "name": "music_danger_bg",
+      "value": "#FDECEA"
+    },
+    {
+      "name": "music_accent",
+      "value": "#0E8C7D"
+    },
+    {
+      "name": "music_accent_bg",
+      "value": "#E7F5F1"
+    },
+    {
+      "name": "music_bg_page",
+      "value": "#F5F5F7"
+    },
+    {
+      "name": "music_bg_card",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "music_bg_subtle",
+      "value": "#F2F2F5"
+    },
+    {
+      "name": "music_bg_subtle2",
+      "value": "#F7F7FA"
+    },
+    {
+      "name": "music_divider",
+      "value": "#EEEEEE"
+    },
+    {
+      "name": "music_track",
+      "value": "#E5E5EA"
+    },
+    {
+      "name": "music_overlay",
+      "value": "#33000000"
+    },
+    {
+      "name": "music_nav_pill_bg",
+      "value": "#B3FFFFFF"
+    },
+    {
+      "name": "music_nav_pill_border",
+      "value": "#CCFFFFFF"
+    },
+    {
+      "name": "music_player_bg_1",
+      "value": "#EAF6F2"
+    },
+    {
+      "name": "music_player_bg_2",
+      "value": "#F3F8F6"
+    },
+    {
+      "name": "music_player_bg_3",
+      "value": "#F5F5F7"
+    },
+    {
+      "name": "music_sheet_bg",
+      "value": "#F4F5F9"
+    },
+    {
+      "name": "music_tab_segment_bg",
+      "value": "#E8EAF0"
+    },
+    {
+      "name": "music_bottom_scrim_start",
+      "value": "#00F5F5F7"
+    },
+    {
+      "name": "music_bottom_scrim_end",
+      "value": "#F2F5F5F7"
+    },
+    {
+      "name": "music_bottom_scrim_bg",
+      "value": "#D9F5F5F7"
+    }
+  ]
+}
