@@ -6,7 +6,7 @@
 
 </div>
 
-这是「AI 本地音乐播放器」的 HarmonyOS NEXT 原生客户端。项目总览见 [`ailocalmusic`](../ailocalmusic)，Windows / Linux 桌面端见 [`ailocalmusic-desktop`](../ailocalmusic-desktop)。
+这是「AI 本地音乐播放器」的 HarmonyOS NEXT 原生客户端。项目总览见 [`ailocalmusic`](https://github.com/afterloe/ailocalmusic)，Windows / Linux 桌面端见 [`ailocalmusic-desktop`](https://github.com/afterloe/ailocalmusic-desktop)。
 
 ## 截图
 
@@ -72,9 +72,9 @@ release/                          上架材料、隐私模板、签名说明、�
 
 | 仓库 | 说明 |
 |---|---|
-| [`ailocalmusic`](../ailocalmusic) | 项目总览、截图与发布入口 |
-| [`ailocalmusic-desktop`](../ailocalmusic-desktop) | Windows / Linux 桌面客户端 |
-| **本仓库** | HarmonyOS NEXT 客户端（建议仓库名 `ailocalmusic-harmony`） |
+| [`ailocalmusic`](https://github.com/afterloe/ailocalmusic) | 项目总览、截图与发布入口 |
+| [`ailocalmusic-desktop`](https://github.com/afterloe/ailocalmusic-desktop) | Windows / Linux 桌面客户端 |
+| **本仓库** | HarmonyOS NEXT 客户端 |
 
 ## 说明
 
