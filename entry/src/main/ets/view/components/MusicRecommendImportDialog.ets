@@ -431,6 +431,7 @@ export struct MusicRecommendImportDialog {
           .backgroundColor($r('app.color.music_bg_subtle'))
           .borderRadius(8)
           .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
         }
 
         Row({ space: 8 }) {

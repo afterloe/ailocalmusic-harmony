@@ -92,6 +92,7 @@ export struct MusicLyricsView {
         .width('100%')
         .height(250)
         .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
         .onAppear(() => {
           this.scrollToActive();
         })

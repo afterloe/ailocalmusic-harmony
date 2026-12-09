@@ -367,6 +367,7 @@ export struct PlaylistsPage {
           .padding({ left: 12, right: 12, top: 18 })
           .contentEndOffset(184 + this.bottomInset)
           .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
         }
       }
       .width('100%')

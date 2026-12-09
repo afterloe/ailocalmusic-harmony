@@ -143,6 +143,7 @@ export struct MusicRecommendCustomDialog {
             .width('100%')
             .height(150)
             .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
           }
         }
         .width('100%')

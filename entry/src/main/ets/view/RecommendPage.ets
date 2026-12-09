@@ -554,6 +554,7 @@ export struct RecommendPage {
               .backgroundColor($r('app.color.music_bg_subtle'))
               .borderRadius(8)
               .scrollBar(BarState.Off)
+              .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
             } else if (typeof this.result.reasoning === 'string' && this.result.reasoning.length > 0) {
               Row({ space: 6 }) {
                 Text(this.showThinking ? '收起思考过程' : '查看思考过程')
@@ -581,6 +582,7 @@ export struct RecommendPage {
                 .backgroundColor($r('app.color.music_bg_subtle'))
                 .borderRadius(8)
                 .scrollBar(BarState.Off)
+                .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
               }
             }
           }
@@ -652,6 +654,7 @@ export struct RecommendPage {
       .width('100%')
       .height('100%')
       .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
 
       if (this.showCustom) {
         MusicRecommendCustomDialog({

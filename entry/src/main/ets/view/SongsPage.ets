@@ -402,6 +402,7 @@ export struct SongsPage {
             .padding({ left: 12, right: 12 })
             .contentEndOffset(184 + this.bottomInset)
             .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
           }
           .width('100%')
           .layoutWeight(1)

@@ -652,6 +652,7 @@ export struct PlayerPage {
         .layoutWeight(1)
         .padding({ left: 20, right: 12 })
         .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
 
         Text('已经到底啦')
           .fontSize(11)
@@ -724,6 +725,7 @@ export struct PlayerPage {
         .layoutWeight(1)
         .padding({ left: 20, right: 16 })
         .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
 
         Text('已经到底啦')
           .fontSize(11)

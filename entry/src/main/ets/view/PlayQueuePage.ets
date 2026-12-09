@@ -105,6 +105,7 @@ export struct PlayQueuePage {
           .layoutWeight(1)
           .padding({ left: 12, right: 12 })
           .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
         }
 
         MusicMiniPlayer()

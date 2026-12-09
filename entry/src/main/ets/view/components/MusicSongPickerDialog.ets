@@ -154,6 +154,7 @@ export struct MusicSongPickerDialog {
           .width('100%')
           .constraintSize({ maxHeight: 320 })
           .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
         }
 
         Row({ space: 10 }) {

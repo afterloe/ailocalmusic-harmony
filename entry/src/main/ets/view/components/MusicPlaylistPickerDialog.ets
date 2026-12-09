@@ -70,6 +70,7 @@ export struct MusicPlaylistPickerDialog {
           .width('100%')
           .constraintSize({ maxHeight: 260 })
           .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
         }
 
         Row({ space: 8 }) {

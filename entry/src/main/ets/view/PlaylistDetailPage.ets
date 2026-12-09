@@ -588,6 +588,7 @@ export struct PlaylistDetailPage {
             .padding({ left: 12, right: 12 })
             .scrollBar(BarState.Off)
             .cachedCount(8)
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
           }
 
           if (this.selectMode) {
