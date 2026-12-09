@@ -52,6 +52,9 @@ export class MusicSkin {
   static list(): MusicSkinPalette[] {
     if (MusicSkin.cache === undefined) {
       MusicSkin.cache = [
+        new MusicSkinPalette('纯白', '默认', '#5A6270', '#8D95A3', '#F1F2F4', '#22252A',
+          '#FFFFFF', '#FFFFFF', '#FAFAFC', '#0E0F11', '#141619',
+          '#22252B', '#5A6270', '#0B0C0E', '#2A2D33', '#050607', '#3A3F47', '#22252A'),
         new MusicSkinPalette('青碧', '5元', '#0E8C7D', '#4FC3B0', '#E7F5F1', '#1B2E2A',
           '#DFF6F0', '#EAF6F2', '#F3F8F6', '#0C1614', '#111E1B',
           '#073530', '#0C7A6E', '#041F1C', '#0D4A43', '#031715', '#1FA694', '#096A5F'),
