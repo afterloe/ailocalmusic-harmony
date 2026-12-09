@@ -12,7 +12,6 @@ import { MusicAppContextHolder } from '../common/MusicAppContextHolder';
 import { MusicConstants } from '../common/MusicConstants';
 import { MusicLogger } from '../common/MusicLogger';
 import { MusicIcon, MusicIconKind } from './components/MusicIcons';
-import { MusicTextInputDialog } from './components/MusicTextInputDialog';
 
 @Component
 export struct SettingsPage {
@@ -39,7 +38,6 @@ export struct SettingsPage {
   @State historyEntries: MusicHistoryEntry[] = [];
   @State historyGroups: MusicHistoryDayGroup[] = [];
   @State scanFolders: string[] = [];
-  @State showDonateCustom: boolean = false;
   @StorageLink('app_top_inset') topInset: number = 0;
   @StorageLink('app_bottom_inset') bottomInset: number = 0;
   @StorageLink('app_songs_version') @Watch('onSongsChanged') songsVersion: number = 0;
@@ -754,54 +752,6 @@ export struct SettingsPage {
   }
 
   @Builder
-  DonateChip(label: string, amount: string) {
-    Text(label)
-      .fontSize(12)
-      .fontColor(MusicSkin.palette(this.appSkin).accent)
-      .textAlign(TextAlign.Center)
-      .layoutWeight(1)
-      .padding({ top: 9, bottom: 9 })
-      .backgroundColor(MusicSkin.palette(this.appSkin).tint)
-      .borderRadius(16)
-      .onClick(() => {
-        if (amount.length === 0) {
-          this.showDonateCustom = true;
-          return;
-        }
-        this.toast('感谢支持！打赏 ¥' + amount + '（支付功能待接入华为 IAP）');
-      })
-  }
-
-  @Builder
-  DonateCard() {
-    Column({ space: 10 }) {
-      this.CardTitle('支持开发者')
-      Text('如果这个 App 帮到了你，请作者喝杯咖啡')
-        .fontSize(11)
-        .fontColor($r('app.color.music_text_secondary'))
-        .width('100%')
-      Row({ space: 8 }) {
-        this.DonateChip('2 元', '2')
-        this.DonateChip('5 元', '5')
-        this.DonateChip('9.9 元', '9.9')
-        this.DonateChip('自定义', '')
-      }
-      .width('100%')
-      Button('看视频支持')
-        .width('100%')
-        .backgroundColor($r('app.color.music_bg_subtle'))
-        .fontColor($r('app.color.music_text_primary'))
-        .onClick(() => {
-          this.toast('激励视频功能待接入广告服务，敬请期待');
-        })
-    }
-    .width('100%')
-    .padding(16)
-    .backgroundColor($r('app.color.music_bg_card'))
-    .borderRadius(20)
-  }
-
-  @Builder
   SkinCard() {
     Column({ space: 10 }) {
       this.CardTitle('主题皮肤')
@@ -944,7 +894,6 @@ export struct SettingsPage {
         this.SkinCard()
         this.LibraryCard()
         this.AiConfigCard()
-        this.DonateCard()
 
         Text('AILocalMusic · 本地音乐播放器')
           .fontSize(11)
@@ -959,21 +908,6 @@ export struct SettingsPage {
       .width('100%')
       .height('100%')
       .scrollBar(BarState.Off)
-
-      if (this.showDonateCustom) {
-        MusicTextInputDialog({
-          dialogTitle: '自定义打赏金额',
-          placeholder: '请输入金额（元）',
-          initialValue: '',
-          onCancel: () => {
-            this.showDonateCustom = false;
-          },
-          onConfirm: (value: string) => {
-            this.showDonateCustom = false;
-            this.toast('感谢支持！打赏 ¥' + value + '（支付功能待接入华为 IAP）');
-          }
-        })
-      }
     }
     .width('100%')
     .height('100%')
