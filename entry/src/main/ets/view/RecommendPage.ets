@@ -488,6 +488,12 @@ export struct RecommendPage {
         if (this.hasResult || this.loading) {
           Column({ space: 6 }) {
             Row({ space: 8 }) {
+              Text('AI 生成内容')
+                .fontSize(10)
+                .fontColor(Color.White)
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .backgroundColor(MusicSkin.palette(this.appSkin).accent)
+                .borderRadius(8)
               Text(this.loading ? 'DeepSeek 思考中' : (((typeof this.result.provider === 'string' && this.result.provider.length > 0) ? this.result.provider : '本机智能') + ' 推荐'))
                 .fontSize(11)
                 .fontColor(this.loading || !this.result.fromLocal ? MusicSkin.palette(this.appSkin).accent : $r('app.color.music_text_secondary'))
@@ -509,6 +515,11 @@ export struct RecommendPage {
             .fontSize(13)
             .fontColor($r('app.color.music_text_primary'))
             .width('100%')
+
+            Text('以上推荐文字、推荐理由均由 AI 生成，仅供参考；歌曲信息来自你的本地曲库。')
+              .fontSize(10)
+              .fontColor($r('app.color.music_text_tertiary'))
+              .width('100%')
 
             if (!this.loading && typeof this.result.model === 'string' && this.result.model.length > 0) {
               Text('使用模型：' + MusicSettingsStore.modelDisplayName(this.result.model))
