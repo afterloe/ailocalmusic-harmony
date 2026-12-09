@@ -9,11 +9,13 @@ import { PlayQueuePage } from '../view/PlayQueuePage';
 import { MusicMiniPlayer } from '../view/components/MusicMiniPlayer';
 import { MusicIcon, MusicIconKind } from '../view/components/MusicIcons';
 import { MusicConstants } from '../common/MusicConstants';
+import { CarPage } from '../view/CarPage';
 
 @Entry
 @Component
 struct Index {
   @StorageProp('app_skin') appSkin: number = 0;
+  @StorageProp('app_on_hicar') onHiCar: boolean = false;
   @Provide('navStack') navStack: NavPathStack = new NavPathStack();
   private tabsController: TabsController = new TabsController();
   @State activeTab: number = 0;
@@ -112,7 +114,11 @@ struct Index {
   }
 
   build() {
-    Navigation(this.navStack) {
+    Stack() {
+      if (this.onHiCar) {
+        CarPage()
+      } else {
+        Navigation(this.navStack) {
       Stack({ alignContent: Alignment.Bottom }) {
         Tabs({ barPosition: BarPosition.End, controller: this.tabsController }) {
           TabContent() {
@@ -223,6 +229,10 @@ struct Index {
     .navDestination(this.PageMap)
     .hideTitleBar(true)
     .mode(NavigationMode.Stack)
+    .width('100%')
+    .height('100%')
+      }
+    }
     .width('100%')
     .height('100%')
   }

@@ -17,6 +17,7 @@ import { MusicRecommendStoreData } from '../model/MusicRecommendStore';
 import { MusicRecommendationItem, MusicRecommendOptions } from '../model/MusicRecommendation';
 import { MusicLogger } from '../common/MusicLogger';
 import { MusicConstants } from '../common/MusicConstants';
+import { MusicCarMode } from '../common/MusicCarMode';
 
 const DOMAIN = 0x0000;
 
@@ -52,6 +53,8 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate(MusicConstants.KEY_DARK_MODE,
       this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
     AppStorage.setOrCreate('app_skin', 0);
+    AppStorage.setOrCreate(MusicCarMode.KEY_ON_HICAR, false);
+    this.initCarMode();
     this.bindThemeEnvironment();
     AppStorage.setOrCreate(MusicConstants.KEY_SONGS_VERSION, 0);
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYLISTS_VERSION, 0);
@@ -316,6 +319,28 @@ export default class EntryAbility extends UIAbility {
 
   onConfigurationUpdate(newConfig: Configuration): void {
     this.handleThemeChange(newConfig);
+    this.refreshCarMode();
+  }
+
+  private currentDisplayId(): number {
+    const displayId = this.context.config.displayId;
+    return typeof displayId === 'number' ? displayId : 0;
+  }
+
+  private initCarMode(): void {
+    try {
+      MusicCarMode.init(this.currentDisplayId());
+    } catch (error) {
+      MusicLogger.warn('EntryAbility', 'init car mode failed');
+    }
+  }
+
+  private refreshCarMode(): void {
+    try {
+      MusicCarMode.refresh(this.currentDisplayId());
+    } catch (error) {
+      MusicLogger.warn('EntryAbility', 'refresh car mode failed');
+    }
   }
 
   private async cleanupMockData(): Promise<void> {
@@ -357,6 +382,7 @@ export default class EntryAbility extends UIAbility {
     } catch (error) {
       MusicLogger.warn('EntryAbility', 'unregister card command failed');
     }
+    MusicCarMode.release();
     MusicPlayerService.getInstance().release();
   }
 
@@ -378,6 +404,7 @@ export default class EntryAbility extends UIAbility {
 
     this.setupWindow(windowStage);
     this.applySafeArea(windowStage);
+    this.refreshCarMode();
   }
 
   onWindowStageDestroy(): void {
@@ -397,6 +424,7 @@ export default class EntryAbility extends UIAbility {
       this.applyFollowSystemColorMode();
     }
     this.applyThemeBarsWith(nowDark);
+    this.refreshCarMode();
   }
 
   onBackground(): void {
