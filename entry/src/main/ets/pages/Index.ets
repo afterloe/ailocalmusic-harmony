@@ -131,6 +131,7 @@ struct Index {
 
           TabContent() {
             PlaylistsPage({
+              visibleTab: this.activeTab,
               onOpenAi: () => {
                 this.openAi();
               }

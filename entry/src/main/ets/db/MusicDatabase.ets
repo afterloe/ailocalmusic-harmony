@@ -33,8 +33,27 @@ export class MusicDatabase {
     await store.executeSql(MusicSql.CREATE_LYRICS);
     await store.executeSql(MusicSql.CREATE_HISTORY_INDEX);
     await store.executeSql(MusicSql.CREATE_RECOMMEND_RESULT);
+    await MusicDatabase.ensurePlaylistSortColumn(store);
     MusicDatabase.store = store;
     MusicLogger.info('MusicDatabase', 'database initialized');
     return store;
+  }
+
+  /** 老版本库没有 playlists.sort_order：CREATE TABLE IF NOT EXISTS 不会改已有表，这里检测后补列 */
+  private static async ensurePlaylistSortColumn(store: relationalStore.RdbStore): Promise<void> {
+    const rs = await store.querySql('PRAGMA table_info(playlists)');
+    let exists = false;
+    while (rs.goToNextRow()) {
+      // table_info 列序：cid, name, type, notnull, dflt_value, pk
+      if (rs.getString(1) === 'sort_order') {
+        exists = true;
+        break;
+      }
+    }
+    rs.close();
+    if (!exists) {
+      await store.executeSql('ALTER TABLE playlists ADD COLUMN sort_order INTEGER DEFAULT 0');
+      MusicLogger.info('MusicDatabase', 'migrated playlists.sort_order');
+    }
   }
 }

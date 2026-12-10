@@ -92,7 +92,8 @@ export class MusicSql {
     'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
     'name TEXT NOT NULL DEFAULT \'\', ' +
     'cover_uri TEXT DEFAULT \'\', ' +
-    'created_at INTEGER DEFAULT 0)';
+    'created_at INTEGER DEFAULT 0, ' +
+    'sort_order INTEGER DEFAULT 0)';
 
   static readonly CREATE_PLAYLIST_SONGS: string =
     'CREATE TABLE IF NOT EXISTS playlist_songs (' +

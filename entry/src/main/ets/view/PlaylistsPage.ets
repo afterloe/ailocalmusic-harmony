@@ -7,6 +7,7 @@ import { MusicLogger } from '../common/MusicLogger';
 import { MusicTextInputDialog } from './components/MusicTextInputDialog';
 import { MusicIcon, MusicIconKind } from './components/MusicIcons';
 import { MusicAiPlaylistService } from '../service/MusicAiPlaylistService';
+import { vibrator } from '@kit.SensorServiceKit';
 
 @Component
 export struct PlaylistsPage {
@@ -16,6 +17,9 @@ export struct PlaylistsPage {
   @State playlists: MusicPlaylist[] = [];
   @State showCreate: boolean = false;
   @State showRename: boolean = false;
+  @State sortMode: boolean = false;
+  /** 排序模式下正在被长按/拖拽的歌单 id，用于放大与描边反馈 */
+  @State draggingId: number = -1;
   @State importing: boolean = false;
   @State importProgress: string = '';
   @State importPercent: number = 0;
@@ -23,6 +27,9 @@ export struct PlaylistsPage {
   @StorageLink('app_top_inset') topInset: number = 0;
   @StorageLink('app_bottom_inset') bottomInset: number = 0;
   @StorageLink('app_playlists_version') @Watch('onVersionChanged') playlistsVersion: number = 0;
+  /** 当前 Tab 下标（由首页透传）：切回歌单页时强制刷新，覆盖在其他页面创建/修改歌单的场景 */
+  @Prop @Watch('onTabVisibleChanged') visibleTab: number = 0;
+  private reloadSeq: number = 0;
 
   aboutToAppear(): void {
     this.reload();
@@ -32,9 +39,23 @@ export struct PlaylistsPage {
     this.reload();
   }
 
+  onTabVisibleChanged(): void {
+    if (this.visibleTab === 1) {
+      this.reload();
+    }
+  }
+
   private async reload(): Promise<void> {
+    const seq = this.reloadSeq + 1;
+    this.reloadSeq = seq;
     try {
-      this.playlists = await MusicPlaylistDao.queryAll();
+      const list = await MusicPlaylistDao.queryAll();
+      // 并发刷新时只让最后一次结果落地，避免旧查询覆盖新列表
+      if (seq !== this.reloadSeq) {
+        return;
+      }
+      this.playlists = list;
+      MusicLogger.info('PlaylistsPage', 'reload ok, count=' + list.length);
     } catch (error) {
       MusicLogger.error('PlaylistsPage', 'reload failed: ' + JSON.stringify(error));
     }
@@ -53,9 +74,12 @@ export struct PlaylistsPage {
     this.showCreate = false;
     try {
       await MusicPlaylistDao.create(name);
+      // 本页直接刷新，不依赖 @Watch 的间接刷新
+      await this.reload();
       this.bumpPlaylists();
       this.toast('歌单已创建');
     } catch (error) {
+      MusicLogger.error('PlaylistsPage', 'create failed: ' + JSON.stringify(error));
       this.toast('创建失败');
     }
   }
@@ -104,6 +128,7 @@ export struct PlaylistsPage {
   private async deletePlaylist(playlist: MusicPlaylist): Promise<void> {
     try {
       await MusicPlaylistDao.deleteById(playlist.id);
+      await this.reload();
       this.bumpPlaylists();
       this.toast('歌单已删除');
     } catch (error) {
@@ -134,6 +159,7 @@ export struct PlaylistsPage {
       if (result.files === 0) {
         return;
       }
+      await this.reload();
       this.bumpPlaylists();
       if (result.playlistNames.length === 0) {
         toastMessage = result.total > 0
@@ -174,7 +200,10 @@ export struct PlaylistsPage {
 
   private openDetail(playlist: MusicPlaylist): void {
     AppStorage.setOrCreate('app_active_playlist_id', playlist.id);
-    this.navStack.pushPath({ name: 'playlistDetail' });
+    // 从详情页返回时强制刷新，覆盖详情页内改名/增删歌曲的场景
+    this.navStack.pushPathByName('playlistDetail', new Object(), (popInfo: PopInfo) => {
+      this.reload();
+    });
   }
 
   private async saveRecommendationAs(): Promise<void> {
@@ -182,10 +211,58 @@ export struct PlaylistsPage {
     const name = 'AI推荐 ' + (d.getMonth() + 1) + '-' + d.getDate() + ' ' + d.getHours() + ':' + d.getMinutes();
     const ok = await MusicAiPlaylistService.saveLastRecommendationAs(name);
     if (ok) {
+      await this.reload();
       this.bumpPlaylists();
       this.toast('已保存为歌单：' + name);
     } else {
       this.toast('暂无 AI 推荐结果，请先到 AI 推荐生成');
+    }
+  }
+
+  private movePlaylist(from: number, to: number): void {
+    this.endDragFeedback();
+    if (from === to || from < 0 || to < 0 ||
+      from >= this.playlists.length || to >= this.playlists.length) {
+      return;
+    }
+    const list = this.playlists.slice();
+    const moved = list.splice(from, 1)[0];
+    list.splice(to, 0, moved);
+    this.playlists = list;
+    this.savePlaylistOrder(list);
+  }
+
+  /** 长按/拖拽开始：放大选中行并轻震一下，让用户知道已经“拿起来”了 */
+  private beginDragFeedback(index: number): void {
+    if (index < 0 || index >= this.playlists.length) {
+      return;
+    }
+    const target = this.playlists[index];
+    if (this.draggingId === target.id) {
+      return;
+    }
+    this.draggingId = target.id;
+    this.haptic();
+  }
+
+  private endDragFeedback(): void {
+    this.draggingId = -1;
+  }
+
+  private async haptic(): Promise<void> {
+    try {
+      await vibrator.startVibration({ type: 'time', duration: 30 }, { id: 0, usage: 'unknown' });
+    } catch (error) {
+      // 设备不支持震动或未授权时忽略
+    }
+  }
+
+  private async savePlaylistOrder(list: MusicPlaylist[]): Promise<void> {
+    try {
+      await MusicPlaylistDao.saveOrder(list);
+    } catch (error) {
+      MusicLogger.error('PlaylistsPage', 'save order failed: ' + JSON.stringify(error));
+      this.toast('排序保存失败');
     }
   }
 
@@ -212,6 +289,70 @@ export struct PlaylistsPage {
     return items;
   }
 
+  @Builder
+  PlaylistRow(playlist: MusicPlaylist, sortable: boolean) {
+    Row({ space: 10 }) {
+      Column() {
+        MusicIcon({ kind: MusicIconKind.LIST, iconSize: 26, color: MusicSkin.palette(this.appSkin).accent, darkColor: MusicSkin.palette(this.appSkin).bright })
+      }
+      .width(44)
+      .height(44)
+      .borderRadius(10)
+      .backgroundColor(MusicSkin.palette(this.appSkin).tint)
+      .justifyContent(FlexAlign.Center)
+
+      Column({ space: 4 }) {
+        Text(playlist.name)
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.music_text_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text('共 ' + playlist.songCount + ' 首')
+          .fontSize(12)
+          .fontColor($r('app.color.music_text_secondary'))
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      .onClick(() => {
+        // 排序模式下点击不进入详情，避免与长按拖拽手势冲突
+        if (!sortable) {
+          this.openDetail(playlist);
+        }
+      })
+
+      if (sortable) {
+        Column({ space: 3 }) {
+          Row().width(16).height(2).borderRadius(1).backgroundColor('#9AA3B5')
+          Row().width(16).height(2).borderRadius(1).backgroundColor('#9AA3B5')
+          Row().width(16).height(2).borderRadius(1).backgroundColor('#9AA3B5')
+        }
+        .padding({ left: 10, right: 6 })
+        .height(32)
+        .justifyContent(FlexAlign.Center)
+      } else {
+        Column() {
+          MusicIcon({ kind: MusicIconKind.MORE, iconSize: 22, color: '#8A8A8E', darkColor: '#9AA3B5' })
+        }
+        .padding({ left: 10, right: 6 })
+        .height(32)
+        .justifyContent(FlexAlign.Center)
+        .bindMenu(this.playlistMenu(playlist))
+      }
+    }
+    .width('100%')
+    .padding(12)
+    // 拖拽选中反馈：不改变尺寸，用主题色浅底 + 投影表示“已拿起”，避免放大后盖住相邻行
+    .backgroundColor(playlist.id === this.draggingId ? MusicSkin.palette(this.appSkin).tint : $r('app.color.music_bg_card'))
+    .borderRadius(12)
+    .shadow({
+      radius: playlist.id === this.draggingId ? 14 : 0,
+      color: MusicSkin.alphaAccent(this.appSkin, '33'),
+      offsetY: playlist.id === this.draggingId ? 4 : 0
+    })
+    .animation({ duration: 160, curve: Curve.EaseOut })
+  }
+
   build() {
     Stack() {
       Column() {
@@ -222,7 +363,7 @@ export struct PlaylistsPage {
                 .fontSize(30)
                 .fontWeight(FontWeight.Bold)
                 .fontColor($r('app.color.music_text_primary'))
-              Text('共 ' + this.playlists.length + ' 个歌单')
+              Text(this.sortMode ? '长按拖动排序' : '共 ' + this.playlists.length + ' 个歌单')
                 .fontSize(12)
                 .fontColor($r('app.color.music_text_secondary'))
             }
@@ -298,6 +439,33 @@ export struct PlaylistsPage {
         .width('100%')
         .padding({ left: 12, right: 12 })
 
+        // AI 歌单与我的歌单之间的分隔区：右侧排序入口，同时隔开上下两段
+        Row() {
+          Blank()
+          if (this.playlists.length > 0) {
+            Row({ space: 4 }) {
+              MusicIcon({
+                kind: MusicIconKind.SORT,
+                iconSize: 14,
+                color: this.sortMode ? '#FFFFFF' : MusicSkin.palette(this.appSkin).accent,
+                darkColor: this.sortMode ? '#FFFFFF' : MusicSkin.palette(this.appSkin).bright
+              })
+              Text(this.sortMode ? '完成' : '排序')
+                .fontSize(11)
+                .fontColor(this.sortMode ? Color.White : MusicSkin.palette(this.appSkin).accent)
+            }
+            .padding({ left: 10, right: 12, top: 5, bottom: 5 })
+            .backgroundColor(this.sortMode ? MusicSkin.palette(this.appSkin).accent : MusicSkin.palette(this.appSkin).tint)
+            .borderRadius(11)
+            .onClick(() => {
+              this.sortMode = !this.sortMode;
+              this.endDragFeedback();
+            })
+          }
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 14 })
+
         if (this.playlists.length === 0) {
           Column({ space: 12 }) {
             Text('还没有歌单')
@@ -317,54 +485,41 @@ export struct PlaylistsPage {
           .justifyContent(FlexAlign.Center)
         } else {
           List({ space: 10 }) {
-            ForEach(this.playlists, (playlist: MusicPlaylist) => {
-              ListItem() {
-                Row({ space: 10 }) {
-                  Column() {
-                    MusicIcon({ kind: MusicIconKind.LIST, iconSize: 26, color: MusicSkin.palette(this.appSkin).accent, darkColor: MusicSkin.palette(this.appSkin).bright })
-                  }
-                  .width(44)
-                  .height(44)
-                  .borderRadius(10)
-                  .backgroundColor(MusicSkin.palette(this.appSkin).tint)
-                  .justifyContent(FlexAlign.Center)
-
-                  Column({ space: 4 }) {
-                    Text(playlist.name)
-                      .fontSize(16)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor($r('app.color.music_text_primary'))
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text('共 ' + playlist.songCount + ' 首')
-                      .fontSize(12)
-                      .fontColor($r('app.color.music_text_secondary'))
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-                  .onClick(() => {
-                    this.openDetail(playlist);
-                  })
-
-                  Column() {
-                    MusicIcon({ kind: MusicIconKind.MORE, iconSize: 22, color: '#8A8A8E', darkColor: '#9AA3B5' })
-                  }
-                  .padding({ left: 10, right: 6 })
-                  .height(32)
-                  .justifyContent(FlexAlign.Center)
-                  .bindMenu(this.playlistMenu(playlist))
+            if (this.sortMode) {
+              // 排序模式：长按行拖动，ForEach.onMove 提供拖拽交互，落位后写回顺序
+              ForEach(this.playlists, (playlist: MusicPlaylist) => {
+                ListItem() {
+                  this.PlaylistRow(playlist, true)
                 }
-                .width('100%')
-                .padding(12)
-                .backgroundColor($r('app.color.music_bg_card'))
-                .borderRadius(12)
-              }
-            }, (playlist: MusicPlaylist): string => '' + playlist.id)
-
+                // 键里必须包含行上会变化的字段（名称、歌曲数）：只用 id 时改名/增删后 ForEach 会复用旧组件不更新
+              }, (playlist: MusicPlaylist): string =>
+                playlist.id + '|' + playlist.name + '|' + playlist.songCount)
+              .onMove((from: number, to: number) => {
+                this.movePlaylist(from, to);
+              }, {
+                // API 20+：长按/拖拽开始时给选中行放大与震动反馈
+                onLongPress: (index: number) => {
+                  this.beginDragFeedback(index);
+                },
+                onDragStart: (index: number) => {
+                  this.beginDragFeedback(index);
+                },
+                onDrop: () => {
+                  this.endDragFeedback();
+                }
+              })
+            } else {
+              ForEach(this.playlists, (playlist: MusicPlaylist) => {
+                ListItem() {
+                  this.PlaylistRow(playlist, false)
+                }
+              }, (playlist: MusicPlaylist): string =>
+                playlist.id + '|' + playlist.name + '|' + playlist.songCount)
+            }
           }
           .width('100%')
           .layoutWeight(1)
-          .padding({ left: 12, right: 12, top: 18 })
+          .padding({ left: 12, right: 12, top: 10 })
           .contentEndOffset(184 + this.bottomInset)
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
