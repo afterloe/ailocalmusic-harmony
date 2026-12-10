@@ -48,6 +48,12 @@ export class MusicConstants {
   static readonly PREF_RECOMMEND_EXCLUDE_PLAYLISTS: string = 'recommend_exclude_playlists';
   static readonly PREF_MOCK_CLEANUP_DONE: string = 'mock_cleanup_done';
   static readonly KEY_RECOMMEND_VERSION: string = 'app_recommend_version';
+  /** 我的页 AI 口味标签：标签 JSON、生成时的历史签名、上次生成时间 */
+  static readonly PREF_TASTE_TAGS: string = 'taste_tags';
+  static readonly PREF_TASTE_TAGS_SIG: string = 'taste_tags_sig';
+  static readonly PREF_TASTE_TAGS_AT: string = 'taste_tags_at';
+  /** 听歌历史变化后自动重算 AI 标签的最小间隔，避免连续切歌时频繁请求模型 */
+  static readonly TASTE_TAGS_COOLDOWN_MS: number = 5 * 60 * 1000;
 
   static readonly FORM_NAME: string = 'music_card';
   static readonly FORM_RECOMMEND_NAME: string = 'recommend_card';

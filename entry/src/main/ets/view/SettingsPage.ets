@@ -2,6 +2,7 @@ import { MusicSkin, MusicSkinPalette } from '../common/MusicSkin';
 import { MusicSettingsStore } from '../service/MusicSettingsStore';
 import { MusicScanService, MusicScanSummary } from '../service/MusicScanService';
 import { MusicRecommendationService } from '../service/MusicRecommendationService';
+import { MusicRecommendationResult } from '../model/MusicRecommendation';
 import { MusicSongDao } from '../db/MusicSongDao';
 import { MusicHistoryDao } from '../db/MusicHistoryDao';
 import { MusicHistoryEntry, MusicHistoryDayGroup } from '../model/MusicHistoryEntry';
@@ -26,11 +27,15 @@ export struct SettingsPage {
   @State usagePrompt: number = 0;
   @State usageCompletion: number = 0;
   @State testing: boolean = false;
+  /** AI 推荐顺带生成的听歌口味标签，随最近一次推荐结果更新 */
+  @State aiTags: string[] = [];
   @State effectEnabled: boolean = true;
   @State soundPreset: number = 0;
   @State provider: string = 'deepseek';
   @State keyConfigured: boolean = false;
+  /** 近 7 天最常听的歌手及其播放次数，用于「常听」标签和右上角角标 */
   @State topArtist: string = '';
+  @State topArtistPlays: number = 0;
   @State songTotal: number = 0;
   @State playsTotal: number = 0;
   @State historyExpanded: boolean = false;
@@ -44,10 +49,20 @@ export struct SettingsPage {
   @StorageLink('app_recommend_version') @Watch('onRecommendChanged') recommendVersion: number = 0;
   @StorageLink('app_history_version') @Watch('onHistoryChanged') historyVersion: number = 0;
   private historyLoadSeq: number = 0;
+  private overviewLoadSeq: number = 0;
+  /** 当前听歌历史签名（总播放次数:最近播放时间），与上次生成标签时的签名比对判断是否过期 */
+  private historySig: string = '';
+  private lastTagsSig: string = '';
+  private lastTagsAt: number = 0;
+  private tagsRefreshing: boolean = false;
+  private tagsLoaded: boolean = false;
 
   aboutToAppear(): void {
     this.loadSettings();
-    this.loadOverview();
+    // 先读回持久化标签再查概览，避免首次进入时误判标签过期而重复请求模型
+    this.loadTasteTags().then(() => {
+      this.loadOverview();
+    });
     this.loadUsage();
   }
 
@@ -57,10 +72,12 @@ export struct SettingsPage {
 
   onRecommendChanged(): void {
     this.loadUsage();
+    // 推荐结果里顺带生成了口味标签（已综合曲库与历史），同步为最新标签
+    this.syncTagsFromRecommendation();
   }
 
   onHistoryChanged(): void {
-    // 播放历史/次数变化时同时刷新概览统计（常听歌手、已听次数）和历史列表
+    // 播放历史/次数变化时同时刷新概览统计、历史列表和 AI 标签
     this.loadOverview();
   }
 
@@ -85,6 +102,95 @@ export struct SettingsPage {
     }
   }
 
+  /** 读取持久化的口味标签与上次生成时的历史签名 */
+  private async loadTasteTags(): Promise<void> {
+    try {
+      this.lastTagsSig = await MusicSettingsStore.getString(MusicConstants.PREF_TASTE_TAGS_SIG, '');
+      this.lastTagsAt = await MusicSettingsStore.getNumber(MusicConstants.PREF_TASTE_TAGS_AT, 0);
+      const raw = await MusicSettingsStore.getString(MusicConstants.PREF_TASTE_TAGS, '');
+      let tags: string[] = [];
+      if (raw.length > 0) {
+        tags = MusicRecommendationService.sanitizeTags(JSON.parse(raw) as string[]);
+      }
+      if (tags.length === 0) {
+        // 升级兼容：旧版本没有单独存标签，先用最近一次推荐结果里的标签展示
+        const stored = await MusicRecommendResultDao.load();
+        if (stored !== undefined && stored.payload.length > 0) {
+          const parsed = JSON.parse(stored.payload) as MusicRecommendationResult;
+          tags = MusicRecommendationService.sanitizeTags(parsed.tags);
+        }
+      }
+      this.aiTags = tags;
+    } catch (error) {
+      MusicLogger.warn('SettingsPage', 'load taste tags failed');
+    }
+    this.tagsLoaded = true;
+  }
+
+  /** 把最新推荐结果里的标签写成当前口味标签，并记录生成时的历史签名 */
+  private async syncTagsFromRecommendation(): Promise<void> {
+    try {
+      const stored = await MusicRecommendResultDao.load();
+      if (stored === undefined || stored.payload.length === 0) {
+        return;
+      }
+      const parsed = JSON.parse(stored.payload) as MusicRecommendationResult;
+      const tags = MusicRecommendationService.sanitizeTags(parsed.tags);
+      if (tags.length === 0) {
+        return;
+      }
+      this.aiTags = tags;
+      this.lastTagsAt = Date.now();
+      await MusicSettingsStore.setString(MusicConstants.PREF_TASTE_TAGS, JSON.stringify(tags));
+      await MusicSettingsStore.setNumber(MusicConstants.PREF_TASTE_TAGS_AT, this.lastTagsAt);
+      if (this.historySig.length > 0) {
+        this.lastTagsSig = this.historySig;
+        await MusicSettingsStore.setString(MusicConstants.PREF_TASTE_TAGS_SIG, this.lastTagsSig);
+      }
+    } catch (error) {
+      MusicLogger.warn('SettingsPage', 'sync recommend tags failed');
+    }
+  }
+
+  /** 历史有变化且超过冷却期时，让 AI 依据最近听歌历史重新总结口味标签 */
+  private maybeRefreshTasteTags(): void {
+    if (!this.tagsLoaded || this.tagsRefreshing || this.historySig.length === 0) {
+      return;
+    }
+    if (this.historySig === this.lastTagsSig) {
+      return;
+    }
+    if (this.lastTagsAt > 0 && Date.now() - this.lastTagsAt < MusicConstants.TASTE_TAGS_COOLDOWN_MS) {
+      return;
+    }
+    this.tagsRefreshing = true;
+    this.refreshTasteTags();
+  }
+
+  private async refreshTasteTags(): Promise<void> {
+    // 记录请求发出时的历史签名：若请求期间又播放了新歌，下一轮由后续 loadOverview 再触发
+    const requestSig = this.historySig;
+    try {
+      const tags = await MusicRecommendationService.generateTasteTags();
+      if (tags.length > 0) {
+        this.aiTags = tags;
+        this.lastTagsSig = requestSig;
+        this.lastTagsAt = Date.now();
+        await MusicSettingsStore.setString(MusicConstants.PREF_TASTE_TAGS, JSON.stringify(tags));
+        await MusicSettingsStore.setString(MusicConstants.PREF_TASTE_TAGS_SIG, this.lastTagsSig);
+        await MusicSettingsStore.setNumber(MusicConstants.PREF_TASTE_TAGS_AT, this.lastTagsAt);
+      } else {
+        // 空结果（未配置 Key/断网/历史为空）不更新签名，保留旧标签；记录时间避免高频重试
+        this.lastTagsAt = Date.now();
+      }
+    } catch (error) {
+      MusicLogger.warn('SettingsPage', 'generate taste tags failed');
+      // 失败也记录时间，避免断网时每次历史变化都立即重试
+      this.lastTagsAt = Date.now();
+    }
+    this.tagsRefreshing = false;
+  }
+
   private async loadSettings(): Promise<void> {
     this.provider = await MusicSettingsStore.getAiProvider();
     if (this.provider !== 'deepseek') {
@@ -107,15 +213,37 @@ export struct SettingsPage {
   }
 
   private async loadOverview(): Promise<void> {
+    const seq = this.overviewLoadSeq + 1;
+    this.overviewLoadSeq = seq;
+    let fresh = false;
     try {
-      this.songTotal = await MusicSongDao.count();
-      this.playsTotal = await MusicHistoryDao.totalPlays();
-      const artists = await MusicHistoryDao.topArtists(1);
-      this.topArtist = artists.length > 0 ? artists[0].artist : '';
+      const songTotal = await MusicSongDao.count();
+      const playsTotal = await MusicHistoryDao.totalPlays();
+      const latestPlayedAt = await MusicHistoryDao.latestPlayedAt();
+      // 只统计最近 7 天，避免历史累计播放让「常听」永远固定为某一位歌手
+      const topArtists = await MusicHistoryDao.topArtistsSince(MusicConstants.HISTORY_RETENTION_DAYS, 1);
+      // 连续播放会触发多次刷新，旧查询不能覆盖新结果（否则会出现已听次数被 0 盖掉）
+      if (seq !== this.overviewLoadSeq) {
+        return;
+      }
+      this.songTotal = songTotal;
+      this.playsTotal = playsTotal;
+      this.historySig = playsTotal + ':' + latestPlayedAt;
+      if (topArtists.length > 0) {
+        this.topArtist = topArtists[0].artist;
+        this.topArtistPlays = topArtists[0].playCount;
+      } else {
+        this.topArtist = '';
+        this.topArtistPlays = 0;
+      }
+      fresh = true;
     } catch (error) {
       MusicLogger.warn('SettingsPage', 'load overview failed');
     }
     this.loadHistory();
+    if (fresh) {
+      this.maybeRefreshTasteTags();
+    }
   }
 
   private async loadHistory(): Promise<void> {
@@ -257,6 +385,12 @@ export struct SettingsPage {
         await MusicSettingsStore.setString(MusicConstants.PREF_MODEL, model);
       }
       this.toast('配置已保存');
+      if (this.keyConfigured) {
+        // 刚配置好 Key：清除签名并立即尝试按现有历史重算一次口味标签
+        this.lastTagsSig = '';
+        this.lastTagsAt = 0;
+        this.maybeRefreshTasteTags();
+      }
     } catch (error) {
       this.toast('保存失败');
     }
@@ -409,6 +543,29 @@ export struct SettingsPage {
       .margin({ right: 8, bottom: 8 })
   }
 
+  /** 「常听」歌手标签：右上角数字角标显示该歌手近 7 天的播放次数 */
+  @Builder
+  ArtistChip() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Text('常听 ' + this.topArtist)
+        .fontSize(11)
+        .fontColor(MusicSkin.palette(this.appSkin).accent)
+        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+        .backgroundColor(MusicSkin.palette(this.appSkin).tint)
+        .borderRadius(9)
+      if (this.topArtistPlays > 0) {
+        Text('' + this.topArtistPlays)
+          .fontSize(9)
+          .fontColor(Color.White)
+          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+          .backgroundColor(MusicSkin.palette(this.appSkin).accent)
+          .borderRadius(8)
+          .offset({ x: 6, y: -6 })
+      }
+    }
+    .margin({ right: 8, bottom: 8 })
+  }
+
   @Builder
   ProfileCard() {
     Column({ space: 14 }) {
@@ -424,19 +581,13 @@ export struct SettingsPage {
         .justifyContent(FlexAlign.Center)
 
         Column({ space: 8 }) {
-          Text('AI 标签')
-            .fontSize(10)
-            .fontColor('#FFFFFF')
-            .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-            .backgroundColor(MusicSkin.palette(this.appSkin).accent)
-            .borderRadius(7)
           Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.aiTags, (tag: string) => {
+              this.TagChip(tag)
+            }, (tag: string): string => tag)
             if (this.topArtist.length > 0) {
-              this.TagChip('常听 ' + this.topArtist)
-            } else {
-              this.TagChip('探索新声音')
+              this.ArtistChip()
             }
-            this.TagChip('已听 ' + this.playsTotal + ' 次')
           }
           .width('100%')
         }
@@ -467,7 +618,7 @@ export struct SettingsPage {
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.music_text_primary'))
-          Text('最近 7 天')
+          Text('最近 7 天 · ' + this.playsTotal + ' 次')
             .fontSize(10)
             .fontColor(MusicSkin.palette(this.appSkin).accent)
             .padding({ left: 8, right: 8, top: 2, bottom: 2 })
