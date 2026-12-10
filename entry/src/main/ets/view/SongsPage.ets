@@ -26,6 +26,8 @@ export struct SongsPage {
   @State showEdit: boolean = false;
   @State showPlaylistPicker: boolean = false;
   @State scanning: boolean = false;
+  /** 当前系统是否支持文件夹选择；不支持时「一键扫描」降级为选择歌曲文件 */
+  @State folderSelectable: boolean = true;
   @State refreshing: boolean = false;
   @State sortMode: number = 2;
   @State activeSong: MusicSongInfo = new MusicSongInfo();
@@ -35,6 +37,7 @@ export struct SongsPage {
   @Consume('navStack') navStack: NavPathStack;
 
   aboutToAppear(): void {
+    this.folderSelectable = MusicScanService.supportsFolderSelection();
     this.loadSort();
   }
 
@@ -81,12 +84,51 @@ export struct SongsPage {
     AppStorage.setOrCreate('app_playlists_version', (current === undefined ? 0 : current) + 1);
   }
 
+  /** 多选歌曲文件导入；调用方负责 scanning 状态 */
+  private async doFileImport(): Promise<void> {
+    const result = await MusicScanService.pickAndImportFiles(MusicAppContextHolder.getContext());
+    const picked = result.imported + result.duplicated + result.failed;
+    if (picked === 0) {
+      this.toast('已取消');
+      return;
+    }
+    this.bumpSongs();
+    if (result.imported > 0) {
+      this.toast('导入完成：新增 ' + result.imported + ' 首');
+    } else if (result.failed > 0) {
+      this.toast('导入完成：部分文件读取失败，请检查文件权限');
+    } else {
+      this.toast('所选歌曲已在曲库中');
+    }
+  }
+
+  /** 文件夹选择不可用时的独立入口（也可从空态下方的文字入口触发） */
+  private async importSongFiles(): Promise<void> {
+    if (this.scanning) {
+      return;
+    }
+    this.scanning = true;
+    try {
+      await this.doFileImport();
+    } catch (error) {
+      MusicLogger.error('SongsPage', 'import song files failed: ' + JSON.stringify(error));
+      this.toast('导入失败，请重试');
+    } finally {
+      this.scanning = false;
+    }
+  }
+
   private async oneClickScan(): Promise<void> {
     if (this.scanning) {
       return;
     }
     this.scanning = true;
     try {
+      if (!this.folderSelectable) {
+        // 系统不支持文件夹选择（如 API 26 以下的手机）：降级为多选歌曲文件导入
+        await this.doFileImport();
+        return;
+      }
       const hasFolders = (await MusicScanService.getFolders()).length > 0;
       if (!hasFolders) {
         this.toast('请选择存放音乐文件的文件夹');
@@ -116,7 +158,9 @@ export struct SongsPage {
     try {
       const folders = await MusicScanService.getFolders();
       if (folders.length === 0) {
-        this.toast('请先在「我的 → 音乐库」添加扫描文件夹');
+        this.toast(this.folderSelectable
+          ? '请先在「我的 → 音乐库」添加扫描文件夹'
+          : '当前系统不支持文件夹扫描，请直接导入歌曲文件');
         return;
       }
       const summary: MusicScanSummary = await MusicScanService.scanAll(MusicAppContextHolder.getContext());
@@ -369,15 +413,26 @@ export struct SongsPage {
             Text('还没有本地歌曲')
               .fontSize(16)
               .fontColor($r('app.color.music_text_primary'))
-            Text('点击「一键扫描」选择音乐文件夹后自动扫描')
+            Text(this.folderSelectable
+              ? '点击「一键扫描」选择音乐文件夹后自动扫描'
+              : '当前系统不支持选择文件夹，可直接选择歌曲文件导入')
               .fontSize(13)
               .fontColor($r('app.color.music_text_secondary'))
-            Button(this.scanning ? '扫描中...' : '一键扫描')
+              .textAlign(TextAlign.Center)
+            Button(this.scanning ? '处理中...' : (this.folderSelectable ? '一键扫描' : '导入歌曲文件'))
               .backgroundColor(MusicSkin.palette(this.appSkin).accent)
               .enabled(!this.scanning)
               .onClick(() => {
                 this.oneClickScan();
               })
+            if (this.folderSelectable) {
+              Text('或直接导入歌曲文件')
+                .fontSize(12)
+                .fontColor(MusicSkin.palette(this.appSkin).accent)
+                .onClick(() => {
+                  this.importSongFiles();
+                })
+            }
           }
           .width('100%')
           .layoutWeight(1)

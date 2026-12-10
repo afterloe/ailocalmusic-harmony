@@ -18,6 +18,16 @@ export class MusicScanService {
     return await MusicSettingsStore.getScanFolders();
   }
 
+  /** 当前设备是否支持系统文件夹选择（手机需 API 26+） */
+  static supportsFolderSelection(): boolean {
+    return MusicImportService.supportsFolderSelection();
+  }
+
+  /** 不支持文件夹选择时的降级：多选歌曲文件直接导入 */
+  static async pickAndImportFiles(context: common.UIAbilityContext): Promise<MusicImportResult> {
+    return await MusicImportService.pickAndImportFiles(context);
+  }
+
   static async addFolder(folderUri: string): Promise<void> {
     if (folderUri.length === 0) {
       return;

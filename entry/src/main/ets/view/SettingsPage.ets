@@ -43,6 +43,8 @@ export struct SettingsPage {
   @State historyEntries: MusicHistoryEntry[] = [];
   @State historyGroups: MusicHistoryDayGroup[] = [];
   @State scanFolders: string[] = [];
+  /** 当前系统是否支持文件夹选择；不支持时改为多选歌曲文件导入 */
+  @State folderSelectable: boolean = true;
   @StorageLink('app_top_inset') topInset: number = 0;
   @StorageLink('app_bottom_inset') bottomInset: number = 0;
   @StorageLink('app_songs_version') @Watch('onSongsChanged') songsVersion: number = 0;
@@ -58,6 +60,7 @@ export struct SettingsPage {
   private tagsLoaded: boolean = false;
 
   aboutToAppear(): void {
+    this.folderSelectable = MusicScanService.supportsFolderSelection();
     this.loadSettings();
     // 先读回持久化标签再查概览，避免首次进入时误判标签过期而重复请求模型
     this.loadTasteTags().then(() => {
@@ -461,6 +464,22 @@ export struct SettingsPage {
     } catch (error) {
       MusicLogger.error('SettingsPage', 'add scan folder failed: ' + JSON.stringify(error));
       this.toast('添加扫描文件夹失败');
+    }
+  }
+
+  /** 系统不支持文件夹选择时的降级入口：多选歌曲文件直接导入 */
+  private async importSongFiles(): Promise<void> {
+    try {
+      const result = await MusicScanService.pickAndImportFiles(MusicAppContextHolder.getContext());
+      const picked = result.imported + result.duplicated + result.failed;
+      if (picked === 0) {
+        return;
+      }
+      this.bumpSongs();
+      this.toast('导入完成：新增 ' + result.imported + ' 首');
+    } catch (error) {
+      MusicLogger.error('SettingsPage', 'import song files failed: ' + JSON.stringify(error));
+      this.toast('导入歌曲失败');
     }
   }
 
@@ -977,13 +996,15 @@ export struct SettingsPage {
   LibraryCard() {
     Column({ space: 10 }) {
       this.CardTitle('音乐库')
-      Text('授权一次文件夹后，歌曲页「一键扫描」会自动扫描这些目录（含 .lrc 歌词）')
+      Text(this.folderSelectable
+        ? '授权一次文件夹后，歌曲页「一键扫描」会自动扫描这些目录（含 .lrc 歌词）'
+        : '当前系统不支持文件夹选择，可直接导入歌曲文件；歌词可在歌曲菜单中单独导入')
         .fontSize(11)
         .fontColor($r('app.color.music_text_secondary'))
         .width('100%')
 
       if (this.scanFolders.length === 0) {
-        Text('尚未添加扫描文件夹')
+        Text(this.folderSelectable ? '尚未添加扫描文件夹' : '当前系统不支持文件夹扫描')
           .fontSize(13)
           .fontColor($r('app.color.music_text_tertiary'))
           .width('100%')
@@ -1010,23 +1031,40 @@ export struct SettingsPage {
       }
 
       Row({ space: 10 }) {
-        Button('添加文件夹')
+        Button(this.folderSelectable ? '添加文件夹' : '导入歌曲文件')
           .layoutWeight(1)
           .fontSize(13)
           .backgroundColor($r('app.color.music_bg_subtle'))
           .fontColor($r('app.color.music_text_primary'))
           .onClick(() => {
-            this.addScanFolder();
+            if (this.folderSelectable) {
+              this.addScanFolder();
+            } else {
+              this.importSongFiles();
+            }
           })
-        Button('立即扫描')
-          .layoutWeight(1)
-          .fontSize(13)
-          .backgroundColor(MusicSkin.palette(this.appSkin).accent)
-          .onClick(() => {
-            this.scanNow();
-          })
+        if (this.folderSelectable) {
+          Button('立即扫描')
+            .layoutWeight(1)
+            .fontSize(13)
+            .backgroundColor(MusicSkin.palette(this.appSkin).accent)
+            .onClick(() => {
+              this.scanNow();
+            })
+        }
       }
       .width('100%')
+
+      if (this.folderSelectable) {
+        Text('无法选择文件夹？直接导入歌曲文件')
+          .fontSize(11)
+          .fontColor(MusicSkin.palette(this.appSkin).accent)
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.importSongFiles();
+          })
+      }
     }
     .width('100%')
     .padding(16)

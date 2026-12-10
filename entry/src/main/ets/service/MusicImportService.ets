@@ -41,7 +41,44 @@ export class MusicImportService {
     return await MusicImportService.importFolderUri(context, folderUri);
   }
 
+  /**
+   * 手机上的文件夹选择依赖 FolderSelection 系统能力，API 26 以下及部分模拟器不支持，
+   * 直接调用 FOLDER 模式会提示「功能暂不支持」。这里先做能力判断，不支持时降级为选择歌曲文件。
+   */
+  static supportsFolderSelection(): boolean {
+    try {
+      return canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection');
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /** 不支持文件夹选择的设备：改用文件选择器多选音频文件导入 */
+  static async pickAndImportFiles(context: common.UIAbilityContext): Promise<MusicImportResult> {
+    const docPicker = new picker.DocumentViewPicker(context);
+    const options = new picker.DocumentSelectOptions();
+    options.selectMode = picker.DocumentSelectMode.FILE;
+    options.maxSelectNumber = 500;
+    options.fileSuffixFilters = ['.mp3', '.flac', '.wav', '.m4a', '.aac', '.ogg', '.opus', '.wma'];
+    const uris: string[] = await docPicker.select(options);
+    const result = new MusicImportResult();
+    for (let i = 0; i < uris.length; i++) {
+      const outcome = await MusicImportService.importUri(context, uris[i], false);
+      if (outcome === 'imported') {
+        result.imported = result.imported + 1;
+      } else if (outcome === 'duplicated') {
+        result.duplicated = result.duplicated + 1;
+      } else {
+        result.failed = result.failed + 1;
+      }
+    }
+    return result;
+  }
+
   static async pickFolderUri(context: common.UIAbilityContext): Promise<string> {
+    if (!MusicImportService.supportsFolderSelection()) {
+      return '';
+    }
     const docPicker = new picker.DocumentViewPicker(context);
     const options = new picker.DocumentSelectOptions();
     options.selectMode = picker.DocumentSelectMode.FOLDER;
