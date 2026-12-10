@@ -23,6 +23,7 @@ class ExternalRawItem {
 class ExternalRawPayload {
   summary?: string;
   provider?: string;
+  tags?: string[];
   items?: ExternalRawItem[];
   songs?: ExternalRawItem[];
   recommendations?: ExternalRawItem[];
@@ -273,6 +274,8 @@ export struct MusicRecommendImportDialog {
       result.summary = summary.length > 0 ? summary : '来自外部大模型的推荐';
       result.model = '外部导入';
       result.fromLocal = false;
+      // 外部模型按同一套提示词返回 tags，导入时一并带上
+      result.tags = MusicRecommendationService.sanitizeTags(parsed.tags);
       const items: MusicRecommendationItem[] = [];
       const used: Set<number> = new Set<number>();
       for (let i = 0; i < rawItems.length; i++) {

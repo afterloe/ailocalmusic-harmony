@@ -173,7 +173,7 @@ export struct RecommendPage {
       (this.recommendTheme.length > 0 ? (' · 主题：' + this.recommendTheme) : ' · 无主题');
     text = text + (this.excludePlaylistIds.length > 0
       ? (' · 排除 ' + this.excludePlaylistIds.length + ' 个歌单')
-      : ' · 排除上次推荐');
+      : ' · 排除上次推荐') + ' · 近 7 天听过的优先排除';
     return text;
   }
 
@@ -271,6 +271,7 @@ export struct RecommendPage {
           safe.completionTokens = typeof parsed.completionTokens === 'number' ? parsed.completionTokens : 0;
           safe.totalTokens = typeof parsed.totalTokens === 'number' ? parsed.totalTokens : 0;
           safe.reasoning = typeof parsed.reasoning === 'string' ? parsed.reasoning : '';
+          safe.tags = MusicRecommendationService.sanitizeTags(parsed.tags);
           safe.items = parsed.items;
           this.stopSummaryTyping();
           this.displaySummary = '';
@@ -488,7 +489,7 @@ export struct RecommendPage {
         if (this.hasResult || this.loading) {
           Column({ space: 6 }) {
             Row({ space: 8 }) {
-              Text('AI 生成内容')
+              Text(this.loading || !this.result.fromLocal ? 'AI 生成内容' : '本机推荐')
                 .fontSize(10)
                 .fontColor(Color.White)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -516,7 +517,24 @@ export struct RecommendPage {
             .fontColor($r('app.color.music_text_primary'))
             .width('100%')
 
-            Text('以上推荐文字、推荐理由均由 AI 生成，仅供参考；歌曲信息来自你的本地曲库。')
+            if (!this.loading && this.result.tags.length > 0) {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(this.result.tags, (tag: string) => {
+                  Text(tag)
+                    .fontSize(11)
+                    .fontColor(MusicSkin.palette(this.appSkin).accent)
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .backgroundColor(MusicSkin.palette(this.appSkin).tint)
+                    .borderRadius(9)
+                    .margin({ right: 6, bottom: 6 })
+                }, (tag: string): string => tag)
+              }
+              .width('100%')
+            }
+
+            Text(this.result.fromLocal
+              ? '以上推荐由本机智能根据你的曲库与听歌习惯生成，仅供参考；歌曲信息来自你的本地曲库。'
+              : '以上推荐文字、推荐理由均由 AI 生成，仅供参考；歌曲信息来自你的本地曲库。')
               .fontSize(10)
               .fontColor($r('app.color.music_text_tertiary'))
               .width('100%')

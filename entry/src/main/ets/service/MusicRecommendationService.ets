@@ -45,6 +45,7 @@ interface MusicTokenUsage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  prompt_cache_hit_tokens?: number;
 }
 
 interface MusicStreamDelta {
@@ -69,6 +70,8 @@ class MusicChatResult {
   promptTokens: number = 0;
   completionTokens: number = 0;
   totalTokens: number = 0;
+  /** DeepSeek 硬盘缓存命中的输入 token 数，用于观测前缀缓存效果 */
+  cacheHitTokens: number = 0;
 }
 
 class MusicStreamState {
@@ -80,6 +83,7 @@ class MusicStreamState {
   promptTokens: number = 0;
   completionTokens: number = 0;
   totalTokens: number = 0;
+  cacheHitTokens: number = 0;
 }
 
 /** 用对象承接异步闭包里的请求结果，避免局部变量被 ArkTS 控制流误判为 never */
@@ -131,9 +135,15 @@ interface MusicDeepSeekItem {
 
 interface MusicDeepSeekPayload {
   summary?: string;
+  tags?: string[];
   items?: MusicDeepSeekItem[];
   songs?: MusicDeepSeekItem[];
   recommendations?: MusicDeepSeekItem[];
+}
+
+/** 我的页口味标签请求的返回体 */
+interface MusicTasteTagsPayload {
+  tags?: string[];
 }
 
 interface MusicErrorPayload {
@@ -182,7 +192,7 @@ export class MusicRecommendationService {
       }
     }
     if (raw.indexOf(LLM_STALL_FLAG) >= 0) {
-      return '模型 10 秒无响应';
+      return '模型长时间无响应';
     }
     const lower = raw.toLowerCase();
     if (lower.indexOf('timeout') >= 0) {
@@ -250,7 +260,7 @@ export class MusicRecommendationService {
       if (MusicRecommendationService.isStallError(normalized)) {
         MusicLogger.warn(RECOMMEND_TAG, 'deepseek stalled, fallback local');
         return await MusicRecommendationService.localFallback(
-          songs, 'DeepSeek 10 秒无响应，已使用本机智能推荐', '本机智能', count);
+          songs, 'DeepSeek 长时间无响应，已使用本机智能推荐', '本机智能', count);
       }
       const message = MusicRecommendationService.friendlyError(normalized);
       MusicLogger.error(RECOMMEND_TAG, 'deepseek failed: ' + message);
@@ -260,8 +270,8 @@ export class MusicRecommendationService {
   }
 
   /**
-   * 生成完整本地曲库文件：内部 DeepSeek 和外部模型共用同一份内容。
-   * 已按个性化设置排除歌单/上次推荐，但不再限制候选池大小。
+   * 生成本地曲库文件：内部 DeepSeek 和外部模型共用同一份内容。
+   * 已按个性化设置排除歌单/上次推荐，并剔除近 7 天听过的歌曲以缩小附件（数量不足时自动放宽）。
    */
   static async buildLibraryFile(count: number, excludePlaylistIds: number[]): Promise<MusicLibraryFile> {
     const allSongs: MusicSongInfo[] = await MusicSongDao.queryAll();
@@ -300,7 +310,7 @@ export class MusicRecommendationService {
       ? '推荐主题：「' + themeText + '」，请围绕该主题挑选。'
       : '结合听歌偏好综合推荐，兼顾熟悉与新鲜，可推荐近期没听过的歌。';
     return [
-      '你是一名本地音乐推荐助手。附件（或下方提供）是我的本地曲库文件，每行格式：id|歌名|歌手|专辑|总播放次数。',
+      '你是一名本地音乐推荐助手。附件（或下方提供）是我的本地曲库文件，每行格式：id|歌名|歌手|总播放次数。',
       '【任务】从曲库文件中挑选 ' + target + ' 首歌曲。' + themeLine,
       '【硬性规则】',
       '1) 只能从曲库文件中挑选歌曲，输出 id 必须来自曲库文件，禁止编造曲库外的歌曲；',
@@ -308,21 +318,193 @@ export class MusicRecommendationService {
       '3) 推荐结果不得重复（同名视为重复）；',
       '4) 同一歌手最多推荐 2 首；当推荐数不少于 10 时，至少 40% 的歌曲来自「常听歌手」之外的歌手，兼顾熟悉与新鲜；',
       '5) 优先推荐播放次数较少、近期没怎么听过的歌，兼顾熟悉与新鲜；',
-      '6) 每首歌给出一句话中文推荐理由。',
+      '6) 每首歌给出一句话中文推荐理由；',
+      '7) 顺带总结我的听歌口味：在 tags 数组输出 3~6 个简短中文标签（每个 2~6 字，如曲风、语种、年代、场景偏好），不要输出与歌名/歌手名重复的标签。',
+      '【思考要求】思考过程控制在 200 字以内，严禁在思考中复述、罗列或逐行引用曲库文件内容。',
       '【输出格式】只输出 JSON，不要输出 Markdown、代码块或任何多余文字：',
-      '{"summary":"总体推荐语","provider":"你的模型名称","items":[{"id":歌曲id(数字),"reason":"推荐理由"}]}'
+      '{"summary":"总体推荐语","provider":"你的模型名称","tags":["标签1","标签2","标签3"],"items":[{"id":歌曲id(数字),"reason":"推荐理由"}]}'
     ].join('\n');
   }
 
-  /** 曲库文件正文：与提示词配套，可原样保存为 TXT 附件 */
+  /**
+   * 稳定系统提示词：硬性规则 + 候选曲库都放在 system 消息，且不含任何每次会变化的任务参数。
+   * 候选曲库已剔除近 7 天听过的歌与排除项，附件更小；前缀不变时可命中 DeepSeek 硬盘缓存。
+   */
+  private static buildStableSystemPrompt(libraryText: string): string {
+    return [
+      '你是一名本地音乐推荐助手。下方【本地曲库文件】每行格式：id|歌名|歌手|总播放次数。',
+      '【硬性规则】',
+      '1) 只能从曲库文件中挑选歌曲，输出 id 必须来自曲库文件，禁止编造曲库外的歌曲；',
+      '2) 歌名、歌手保持原文，不要改写、纠错或补充；',
+      '3) 推荐结果不得重复（同名视为重复）；',
+      '4) 同一歌手最多推荐 2 首；当推荐数不少于 10 时，至少 40% 的歌曲来自「常听歌手」（总播放次数高的歌手）之外的歌手，兼顾熟悉与新鲜；',
+      '5) 优先推荐播放次数较少、近期没怎么听过的歌，兼顾熟悉与新鲜；',
+      '6) 每首歌给出一句话中文推荐理由；',
+      '7) 顺带总结我的听歌口味：在 tags 数组输出 3~6 个简短中文标签（每个 2~6 字，如曲风、语种、年代、场景偏好），不要输出与歌名/歌手名重复的标签。',
+      '【思考要求】思考过程控制在 200 字以内，只说挑选思路，不要复述、罗列或逐行引用曲库文件内容。',
+      '【输出格式】只输出 JSON，不要输出 Markdown、代码块或任何多余文字：',
+      '{"summary":"总体推荐语","provider":"你的模型名称","tags":["标签1","标签2","标签3"],"items":[{"id":歌曲id(数字),"reason":"推荐理由"}]}',
+      '【本地曲库文件】',
+      libraryText
+    ].join('\n');
+  }
+
+  /**
+   * 本次请求的可变部分（数量/主题/额外偏好）放 user 消息，保证 system 前缀稳定可缓存。
+   * 被排除的歌曲（近 7 天听过、排除歌单、上次推荐）已从曲库文件中剔除，不再需要单独传排除清单。
+   */
+  private static buildRequestUserPrompt(count: number, theme: string, customPrompt: string): string {
+    const themeText = theme.trim();
+    const themeLine = themeText.length > 0
+      ? '推荐主题：「' + themeText + '」，请围绕该主题挑选。'
+      : '结合听歌偏好综合推荐，兼顾熟悉与新鲜，可推荐近期没听过的歌。';
+    const lines: string[] = [
+      '【本次任务】从曲库文件中挑选 ' + count + ' 首歌曲。' + themeLine
+    ];
+    if (customPrompt.length > 0) {
+      lines.push('【用户额外偏好（不得违反上述硬性规则）】' + customPrompt);
+    }
+    return lines.join('\n');
+  }
+
+  /** 清洗模型返回的听歌口味标签：只保留非空短字符串，去重，最多 6 个 */
+  static sanitizeTags(raw?: string[]): string[] {
+    if (raw === undefined || !Array.isArray(raw)) {
+      return [];
+    }
+    const seen: Set<string> = new Set<string>();
+    const tags: string[] = [];
+    for (let i = 0; i < raw.length && tags.length < 6; i++) {
+      const value = raw[i];
+      if (typeof value !== 'string') {
+        continue;
+      }
+      let tag = value.trim();
+      if (tag.length === 0) {
+        continue;
+      }
+      if (tag.length > 12) {
+        tag = tag.substring(0, 12);
+      }
+      if (!seen.has(tag)) {
+        seen.add(tag);
+        tags.push(tag);
+      }
+    }
+    return tags;
+  }
+
+  /**
+   * 根据最近 7 天听歌历史单独生成 3~6 个口味标签（不发送完整曲库，token 消耗很小）。
+   * 未配置 DeepSeek Key、历史为空或请求失败时返回空数组，由调用方保留旧标签。
+   */
+  static async generateTasteTags(): Promise<string[]> {
+    const provider = await MusicSettingsStore.getAiProvider();
+    if (provider !== 'deepseek') {
+      return [];
+    }
+    const apiKey = await MusicSettingsStore.getApiKey();
+    if (apiKey.length === 0) {
+      return [];
+    }
+    await MusicHistoryDao.purgeOlderThan(HISTORY_ATTACHMENT_DAYS);
+    const totalPlays = await MusicHistoryDao.totalPlays();
+    if (totalPlays === 0) {
+      return [];
+    }
+    const topArtists: MusicArtistStat[] = await MusicHistoryDao.topArtists(6);
+    const recentEntries: MusicHistoryEntry[] = await MusicHistoryDao.recentEntries(HISTORY_PROMPT_LIMIT * 4);
+    const historyText = MusicRecommendationService.buildHistoryHeader(topArtists, recentEntries, totalPlays);
+    const systemPrompt: string = [
+      '你是一名音乐口味分析助手。根据用户最近 7 天的听歌数据，总结其听歌口味。',
+      '【规则】',
+      '1) 输出 3~6 个简短中文标签，每个 2~6 个字，如曲风、语种、年代、情绪、场景偏好；',
+      '2) 不要输出歌名或歌手名，不要输出含义重复的标签；',
+      '3) 只输出 JSON，不要输出 Markdown、代码块或任何多余文字：',
+      '{"tags":["标签1","标签2","标签3"]}'
+    ].join('\n');
+    const messages: MusicDeepSeekRequestMessage[] = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: '【最近听歌数据】\n' + historyText }
+    ];
+    const baseUrl = await MusicRecommendationService.getBaseUrl();
+    const model = await MusicSettingsStore.getModel();
+    const chat = await MusicRecommendationService.requestChatSafe(apiKey, baseUrl, model, messages,
+      true, false, 'none', 512);
+    const tags = MusicRecommendationService.parseTasteTags(chat.content);
+    if (tags.length > 0) {
+      MusicLogger.info(RECOMMEND_TAG, 'taste tags generated: ' + tags.join('/'));
+    }
+    return tags;
+  }
+
+  /** 解析标签请求的 JSON：兼容代码块包裹与前后夹带解释文字 */
+  private static parseTasteTags(content: string): string[] {
+    let text = content.trim();
+    const fence = '```';
+    if (text.startsWith(fence)) {
+      const firstNewline = text.indexOf('\n');
+      if (firstNewline > 0) {
+        text = text.substring(firstNewline + 1);
+      }
+      const lastFence = text.lastIndexOf(fence);
+      if (lastFence >= 0) {
+        text = text.substring(0, lastFence);
+      }
+      text = text.trim();
+    }
+    try {
+      const direct = JSON.parse(text) as MusicTasteTagsPayload;
+      const tags = MusicRecommendationService.sanitizeTags(direct.tags);
+      if (tags.length > 0) {
+        return tags;
+      }
+    } catch (error) {
+      // fall through to brace scanning
+    }
+    const candidates: string[] = [];
+    let depth = 0;
+    let start = -1;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text.charAt(i);
+      if (ch === '{') {
+        if (depth === 0) {
+          start = i;
+        }
+        depth = depth + 1;
+      } else if (ch === '}') {
+        if (depth > 0) {
+          depth = depth - 1;
+          if (depth === 0 && start >= 0) {
+            candidates.push(text.substring(start, i + 1));
+            start = -1;
+          }
+        }
+      }
+    }
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      try {
+        const parsed = JSON.parse(candidates[i]) as MusicTasteTagsPayload;
+        const tags = MusicRecommendationService.sanitizeTags(parsed.tags);
+        if (tags.length > 0) {
+          return tags;
+        }
+      } catch (error) {
+        // try next candidate
+      }
+    }
+    return [];
+  }
+
+  /** 曲库文件正文：与提示词配套，可原样保存为 TXT 附件（已剔除近 7 天听过的歌） */
   static buildLibraryText(songs: MusicSongInfo[]): string {
-    return '# AI本地音乐曲库\n# 每行：id|歌名|歌手|专辑|总播放次数\n' +
+    return '# AI本地音乐曲库（已剔除近 7 天听过的歌曲）\n# 每行：id|歌名|歌手|总播放次数\n' +
       MusicRecommendationService.buildCatalogText(songs);
   }
 
   /**
-   * 排除逻辑：先排除勾选歌单中的歌曲；再默认排除"上次推荐"的歌曲（保证每次推荐有新鲜感）。
-   * 若排除后剩余歌曲不足以生成目标数量，会自动放宽"上次推荐"排除。
+   * 排除逻辑：先排除勾选歌单中的歌曲；再默认排除"上次推荐"的歌曲（保证每次推荐有新鲜感）；
+   * 最后剔除近 7 天听过的歌曲，直接缩小发给模型的曲库附件。剩余数量不足时自动放宽。
    */
   private static async applyExclusions(allSongs: MusicSongInfo[], excludePlaylistIds: number[],
     count: number): Promise<MusicSongInfo[]> {
@@ -369,7 +551,8 @@ export class MusicRecommendationService {
       resultSongs = filtered;
     }
 
-    // 近 7 天已听 2 次及以上的歌硬跳过（与离线引擎一致）；数量不足时自动放宽
+    // 近 7 天听过的歌尽量直接从候选/附件里剔除（本来也不会再推荐），显著缩小提示词；
+    // 剩余数量不足时逐级放宽：先只剔除听过 2 次以上的，再不够就保留全部
     const recentCount: Map<number, number> = new Map<number, number>();
     try {
       const recentEntries: MusicHistoryEntry[] = await MusicHistoryDao.recentEntries(HISTORY_PROMPT_LIMIT * 8);
@@ -385,15 +568,24 @@ export class MusicRecommendationService {
       MusicLogger.warn(RECOMMEND_TAG, 'load recent counts failed');
     }
     if (recentCount.size > 0) {
-      const freshFiltered: MusicSongInfo[] = [];
+      const freshAll: MusicSongInfo[] = [];
+      const freshHot: MusicSongInfo[] = [];
       for (let i = 0; i < resultSongs.length; i++) {
         const recent = recentCount.get(resultSongs[i].id);
-        if (recent === undefined || recent < 2) {
-          freshFiltered.push(resultSongs[i]);
+        if (recent === undefined) {
+          // 近 7 天没听过：两档都保留
+          freshAll.push(resultSongs[i]);
+          freshHot.push(resultSongs[i]);
+        } else if (recent < 2) {
+          // 近 7 天听过 1 次：只在严格档剔除
+          freshHot.push(resultSongs[i]);
         }
       }
-      if (freshFiltered.length >= count) {
-        return freshFiltered;
+      if (freshAll.length >= count) {
+        return freshAll;
+      }
+      if (freshHot.length >= count) {
+        return freshHot;
       }
     }
     return resultSongs;
@@ -460,30 +652,26 @@ export class MusicRecommendationService {
   }
 
   /**
-   * 推荐主链路：内部 DeepSeek 与外部模型共用“提示词 + 完整曲库文件”。
-   * DeepSeek 不支持附件时，把同一份曲库文件内容直接放进 user 消息。
-   * 不再做 120~400 首的候选池裁剪；这是按产品要求让模型看到全部本地曲库。
+   * 推荐主链路：候选曲库放 system 消息（稳定前缀，命中 DeepSeek 硬盘缓存按缓存价计费），
+   * 每次变化的任务参数（数量/主题/额外偏好）放 user 消息。
+   * 近 7 天听过的歌在生成候选池时已被剔除，既缩小提示词，也避免推荐刚听过的歌。
    */
-  private static async callDeepSeek(allSongs: MusicSongInfo[], apiKey: string, count: number,
-    theme: string, onProgress?: (text: string) => void): Promise<MusicRecommendationResult> {
+  private static async callDeepSeek(eligible: MusicSongInfo[], apiKey: string,
+    count: number, theme: string, onProgress?: (text: string) => void): Promise<MusicRecommendationResult> {
     const baseUrl = await MusicRecommendationService.getBaseUrl();
     const model = await MusicSettingsStore.getModel();
-    const libraryText: string = MusicRecommendationService.buildLibraryText(allSongs);
-    const systemPrompt: string = MusicRecommendationService.buildLibraryPrompt(count, theme);
+    const systemPrompt: string = MusicRecommendationService.buildStableSystemPrompt(
+      MusicRecommendationService.buildLibraryText(eligible));
     const customPrompt = (await MusicSettingsStore.getPrompt()).trim();
-    const finalSystemPrompt = customPrompt.length > 0
-      ? systemPrompt + '\n【用户额外偏好（不得违反上述多样性与曲库约束）】' + customPrompt
-      : systemPrompt;
-    const userPrompt: string = '【本地曲库文件】\n' + libraryText;
+    const userPrompt: string = MusicRecommendationService.buildRequestUserPrompt(count, theme, customPrompt);
 
     const messages: MusicDeepSeekRequestMessage[] = [
-      { role: 'system', content: finalSystemPrompt },
+      { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
     ];
 
     const guard = new MusicLlmGuard(LLM_STALL_TIMEOUT_MS, (): void => {
-      MusicLogger.warn(RECOMMEND_TAG, 'llm made no progress for ' + LLM_STALL_TIMEOUT_MS +
-        'ms, abort request and fallback local');
+      MusicLogger.warn(RECOMMEND_TAG, 'llm made no progress, abort request and fallback local');
     });
     let chat = new MusicChatResult();
     let payload: MusicDeepSeekPayload | undefined = undefined;
@@ -539,9 +727,11 @@ export class MusicRecommendationService {
     result.provider = 'DeepSeek';
     result.model = model;
     result.reasoning = chat.reasoning;
+    // 标签与推荐同一次请求返回，清洗后随结果持久化
+    result.tags = MusicRecommendationService.sanitizeTags(payload.tags);
     if (chat.totalTokens === 0) {
       // 流式接口未返回 usage 时的粗略估算（中文约 2 字符/token）
-      result.promptTokens = Math.round((finalSystemPrompt.length + userPrompt.length) / 2);
+      result.promptTokens = Math.round((systemPrompt.length + userPrompt.length) / 2);
       result.completionTokens = Math.round((chat.content.length + chat.reasoning.length) / 2);
       result.totalTokens = result.promptTokens + result.completionTokens;
     } else {
@@ -549,11 +739,16 @@ export class MusicRecommendationService {
       result.completionTokens = chat.completionTokens;
       result.totalTokens = chat.totalTokens;
     }
+    if (chat.cacheHitTokens > 0) {
+      MusicLogger.info(RECOMMEND_TAG, 'deepseek prefix cache hit tokens=' + chat.cacheHitTokens +
+        ' / prompt=' + chat.promptTokens);
+    }
     const items: MusicRecommendationItem[] = [];
     const payloadItems: MusicDeepSeekItem[] = MusicRecommendationService.extractItems(payload);
     const usedIds: Set<number> = new Set<number>();
     for (let i = 0; i < payloadItems.length; i++) {
-      const target = MusicRecommendationService.resolveItemSong(allSongs, payloadItems[i]);
+      // 只接受本次候选池内的歌曲：模型若返回排除清单里的 id 会被直接丢弃
+      const target = MusicRecommendationService.resolveItemSong(eligible, payloadItems[i]);
       // 只接受曲库文件中的歌曲，防止模型“猜”到没看到的 id
       if (target !== undefined && !usedIds.has(target.id)) {
         usedIds.add(target.id);
@@ -567,7 +762,7 @@ export class MusicRecommendationService {
         items.push(rec);
       }
     }
-    result.items = MusicRecommendationService.diversifyItems(items, allSongs, count, usedIds);
+    result.items = MusicRecommendationService.diversifyItems(items, eligible, count, usedIds);
     return result;
   }
 
@@ -738,16 +933,18 @@ export class MusicRecommendationService {
   }
 
   private static buildCatalogText(songs: MusicSongInfo[]): string {
+    // 按 id 排序：同一份曲库每次生成逐字节一致的文本，去掉专辑列压缩体积，
+    // 命中 DeepSeek 前缀缓存的同时也减少思考阶段的回显量
+    const sorted: MusicSongInfo[] = songs.slice().sort(
+      (a: MusicSongInfo, b: MusicSongInfo): number => a.id - b.id);
     const lines: string[] = [];
-    for (let i = 0; i < songs.length; i++) {
-      const song = songs[i];
+    for (let i = 0; i < sorted.length; i++) {
+      const song = sorted[i];
       const title = MusicRecommendationService.sanitizeCatalogField(
         song.title.length > 0 ? song.title : '未知歌曲');
       const artist = MusicRecommendationService.sanitizeCatalogField(
         song.artist.length > 0 ? song.artist : '未知艺术家');
-      const album = MusicRecommendationService.sanitizeCatalogField(
-        song.album.length > 0 ? song.album : '-');
-      lines.push(song.id + '|' + title + '|' + artist + '|' + album + '|' + song.playCount);
+      lines.push(song.id + '|' + title + '|' + artist + '|' + song.playCount);
     }
     return lines.join('\n');
   }
@@ -1092,13 +1289,13 @@ export class MusicRecommendationService {
         (seedSongs[i].artist.length > 0 ? seedSongs[i].artist : '未知艺术家') + '\n';
     }
     const systemPrompt =
-      '你是一名本地音乐推荐助手。用户会给出一份候选曲库（每行：id|歌名|歌手|专辑|总播放次数）和一个参考歌单。' +
+      '你是一名本地音乐推荐助手。用户会给出一份候选曲库（每行：id|歌名|歌手|总播放次数）和一个参考歌单。' +
       '请从候选曲库中挑选与参考歌单歌手、风格相近的歌曲，生成一个新的 AI 歌单。\n' +
       '【要求】1) 只能使用候选曲库中的歌曲 id，禁止编造；2) 尽量不重复参考歌单中的歌曲；' +
       '3) 结果不得重复（同名视为重复）；4) 每首歌给出一句话中文推荐理由。\n' +
       '【输出】只输出 JSON：{"summary":"总体推荐语","items":[{"id":歌曲id(数字),"reason":"推荐理由"}]}，不要输出多余文字。';
     const userPrompt =
-      '【候选曲库】每行：id|歌名|歌手|专辑|总播放次数，共 ' + candidates.length + ' 首：\n' + catalogText +
+      '【候选曲库】每行：id|歌名|歌手|总播放次数，共 ' + candidates.length + ' 首：\n' + catalogText +
       '\n\n【参考歌单】\n' + seedText +
       '\n【本次要求】生成 ' + requestCount + ' 首的 AI 歌单，只输出 JSON，items 里的 id 必须来自候选曲库。';
     const messages: MusicDeepSeekRequestMessage[] = [
@@ -1332,7 +1529,7 @@ export class MusicRecommendationService {
         throw new Error('返回内容为空');
       }
       if (guard !== undefined) {
-        // 只有拿到有效响应体才视为“有内容返回”，HTTP 错误不延长 10 秒窗口
+        // 只有拿到有效响应体才视为“有内容返回”，HTTP 错误不刷新活动时间
         guard.touch();
       }
       const choice = parsed.choices[0];
@@ -1345,6 +1542,8 @@ export class MusicRecommendationService {
         result.promptTokens = parsed.usage.prompt_tokens;
         result.completionTokens = parsed.usage.completion_tokens;
         result.totalTokens = parsed.usage.total_tokens;
+        result.cacheHitTokens = parsed.usage.prompt_cache_hit_tokens !== undefined
+          ? parsed.usage.prompt_cache_hit_tokens : 0;
       }
       return result;
     } finally {
@@ -1373,8 +1572,8 @@ export class MusicRecommendationService {
       throw new Error(LLM_STALL_FLAG);
     }
     const url = MusicRecommendationService.buildChatUrl(baseUrl);
-    // 流式下不强制 response_format：JSON 模式可能把流式内容替换为空格，
-    // 导致正文解析失败后再次走非流式重试，think 也会拖到结束后才显示。
+    // 流式下不强制 response_format：JSON 模式可能把流式内容替换为空格。
+    // 开启 thinking 以展示思考过程；提示词已要求思考简短且不复述曲库内容。
     const body: MusicDeepSeekRequestBody = MusicRecommendationService.buildRequestBody(
       model, messages, false, true, RECOMMEND_REASONING_EFFORT, RECOMMEND_MAX_TOKENS, true);
     MusicLogger.info(RECOMMEND_TAG, 'stream start url=' + url + ' model=' + model +
@@ -1427,12 +1626,11 @@ export class MusicRecommendationService {
         return;
       }
       lastProgressAt = now;
-      // 实时框显示完整思考内容并滚动到底部；没有思考的模型才退回显示正文增量
-      const contentTail = state.content.length > 2000
-        ? state.content.substring(state.content.length - 2000) : state.content;
-      const live = state.reasoning.length > 0 ? state.reasoning : contentTail;
-      if (live.length > 0) {
-        onProgress(live);
+      // 有思考增量时展示思考内容；关闭思考后只给一句进度提示，不把 JSON 正文当思考回显
+      if (state.reasoning.length > 0) {
+        onProgress(state.reasoning);
+      } else if (state.content.length > 0) {
+        onProgress('已收到模型响应，正在整理推荐结果…');
       }
     };
     const handleSseText = (chunk: string): void => {
@@ -1461,6 +1659,8 @@ export class MusicRecommendationService {
               state.promptTokens = payload.usage.prompt_tokens;
               state.completionTokens = payload.usage.completion_tokens;
               state.totalTokens = payload.usage.total_tokens;
+              state.cacheHitTokens = payload.usage.prompt_cache_hit_tokens !== undefined
+                ? payload.usage.prompt_cache_hit_tokens : 0;
             }
             if (payload.choices !== undefined && payload.choices.length > 0) {
               const choice = payload.choices[0];
@@ -1487,8 +1687,8 @@ export class MusicRecommendationService {
       }
     };
     const onData = (data: ArrayBuffer): void => {
-      // 只要流里还有任何数据（think、正文、role/usage、心跳）就刷新活动时间；
-      // 只有连续 10 秒完全收不到数据才中止，不需要因为全量曲库提示词放宽窗口。
+      // 只要流里还有任何数据（正文、role/usage、心跳）就刷新活动时间；
+      // 只有连续一段时间完全收不到数据才中止（首包/流式间隔由 MusicLlmGuard 区分）。
       guard.touch();
       try {
         // stream:true 让 decoder 自己缓存被截断的多字节字符，下一次分片再拼接
@@ -1577,6 +1777,7 @@ export class MusicRecommendationService {
     result.promptTokens = state.promptTokens;
     result.completionTokens = state.completionTokens;
     result.totalTokens = state.totalTokens;
+    result.cacheHitTokens = state.cacheHitTokens;
     return result;
   }
 
@@ -1667,13 +1868,20 @@ export class MusicRecommendationService {
         others.push(s);
       }
     }
+    // 常听歌手里优先推“收藏过、播放次数少、近期没怎么听”的冷门歌，
+    // 避免兜底结果就是播放最多的一批歌，看起来像把曲库原样回显。
+    // 分数先算好再排序（不在比较器里随机），同分时带一点随机扰动，保证每次兜底不会完全一样
+    const freshScores: Map<number, number> = new Map<number, number>();
+    for (let i = 0; i < familiarPool.length; i++) {
+      const recent = recentCount.get(familiarPool[i].id);
+      freshScores.set(familiarPool[i].id,
+        MusicRecommendationService.fallbackFreshScore(familiarPool[i], recent === undefined ? 0 : recent) +
+          Math.random() * 4);
+    }
     familiarPool.sort((a: MusicSongInfo, b: MusicSongInfo): number => {
-      const countA = recentCount.get(a.id);
-      const countB = recentCount.get(b.id);
-      const penaltyA = (countA === undefined ? 0 : countA) * 3;
-      const penaltyB = (countB === undefined ? 0 : countB) * 3;
-      return (MusicRecommendationService.fallbackScore(b, artistNames) - penaltyB) -
-        (MusicRecommendationService.fallbackScore(a, artistNames) - penaltyA);
+      const scoreA = freshScores.get(a.id);
+      const scoreB = freshScores.get(b.id);
+      return (scoreB === undefined ? 0 : scoreB) - (scoreA === undefined ? 0 : scoreA);
     });
 
     const result = new MusicRecommendationResult();
@@ -1759,10 +1967,11 @@ export class MusicRecommendationService {
     return result;
   }
 
-  private static fallbackScore(song: MusicSongInfo, artistNames: string[]): number {
-    if (artistNames.indexOf(song.artist) >= 0) {
-      return song.playCount * 2 + 4;
-    }
-    return song.playCount * 2;
+  /** 本机兜底排序：收藏加分，播放越多、最近听得越勤越靠后，让兜底结果也保持新鲜感 */
+  private static fallbackFreshScore(song: MusicSongInfo, recentPlays: number): number {
+    let value = song.favorite ? 10 : 0;
+    value = value - Math.min(song.playCount, 60) * 0.35;
+    value = value - recentPlays * 6;
+    return value;
   }
 }

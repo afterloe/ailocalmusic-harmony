@@ -19,6 +19,8 @@ export class MusicRecommendationResult {
   fromLocal: boolean = false;
   provider: string = '';
   model: string = '';
+  /** AI 推荐时顺带总结的听歌口味标签，随结果一并持久化 */
+  tags: string[] = [];
   promptTokens: number = 0;
   completionTokens: number = 0;
   totalTokens: number = 0;
