@@ -79,6 +79,7 @@ class AgentRawItem {
 class AgentRawPayload {
   summary?: string;
   provider?: string;
+  tags?: string[];
   items?: AgentRawItem[];
 }
 
@@ -312,6 +313,8 @@ export default class MusicAgentAbility extends AgentExtensionAbility {
     const result = new MusicRecommendationResult();
     result.provider = raw.provider !== undefined ? raw.provider : '小艺';
     result.summary = raw.summary !== undefined ? raw.summary : '小艺为你保存的推荐';
+    // 小艺按同一套提示词返回 tags，保存时一并带上
+    result.tags = MusicRecommendationService.sanitizeTags(raw.tags);
     const items: MusicRecommendationItem[] = [];
     const used: Set<number> = new Set<number>();
     for (let i = 0; i < rawItems.length; i++) {
