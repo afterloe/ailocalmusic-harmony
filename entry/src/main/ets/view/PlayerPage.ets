@@ -55,6 +55,8 @@ export struct PlayerPage {
 
   aboutToAppear(): void {
     this.effectOn = MusicPlayerService.getInstance().isEffectEnabled();
+    // 以播放服务里的真实模式为准，避免界面显示与实际播放模式不一致
+    this.mode = MusicPlayerService.getInstance().getMode();
     this.syncQueue();
     this.loadHistory();
     this.updateWave(true);
@@ -269,6 +271,8 @@ export struct PlayerPage {
 
   private cyclePlayMode(): void {
     const next = MusicPlayerService.getInstance().cycleMode();
+    // 同步本地状态，避免 AppStorage 更新异常时界面仍停在旧模式
+    this.mode = next;
     this.toast(MusicPlayModeUtil.label(next));
   }
 
@@ -276,6 +280,7 @@ export struct PlayerPage {
 
   private openQueue(): void {
     this.syncQueue();
+    this.mode = MusicPlayerService.getInstance().getMode();
     this.queueSource = MusicPlayerService.getInstance().getQueueSource();
     this.loadHistory();
     this.sheetTab = 0;

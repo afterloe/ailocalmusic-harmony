@@ -65,7 +65,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_IS_PLAYING, false);
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_POSITION, 0);
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_DURATION, 0);
-    AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_MODE, 0);
+    // 播放模式由 MusicPlayerService.init 从持久化配置读取后写入，避免这里重置成错误模式
     setTimeout(() => {
       if (!this.recommendRunning && this.pendingCardCommand !== 'recommend30') {
         MusicCardService.resetGeneratingState();

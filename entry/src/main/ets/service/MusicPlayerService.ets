@@ -46,6 +46,8 @@ export class MusicPlayerService {
   private fadeValue: number = 1.0;
   private prepareSeq: number = 0;
   private lastRecordedSeq: number = -1;
+  /** 防止旧音频流水线重复上报 COMPLETED 导致一次播完连跳两首 */
+  private lastCompletedAt: number = 0;
 
   static getInstance(): MusicPlayerService {
     if (MusicPlayerService.instance === undefined) {
@@ -57,10 +59,12 @@ export class MusicPlayerService {
   async init(context: common.UIAbilityContext): Promise<void> {
     this.context = context;
     try {
-      const storedMode = await MusicSettingsStore.getNumber(MusicConstants.PREF_PLAY_MODE, 1);
+      // 默认顺序播放，和界面初始值保持一致；用户选择过的模式以持久化值为准
+      const storedMode = await MusicSettingsStore.getNumber(MusicConstants.PREF_PLAY_MODE,
+        MusicPlayMode.SEQUENCE);
       this.mode = MusicPlayModeUtil.fromNumber(storedMode);
     } catch (error) {
-      this.mode = MusicPlayMode.SHUFFLE;
+      this.mode = MusicPlayMode.SEQUENCE;
     }
     try {
       this.soundPreset = MusicSoundEffectUtil.normalize(await MusicSettingsStore.getSoundPreset());
@@ -107,6 +111,12 @@ export class MusicPlayerService {
       this.syncCard(false);
       this.updateSessionState(false);
     } else if (event === MusicNativeEvent.COMPLETED) {
+      const now = Date.now();
+      if (now - this.lastCompletedAt < 500) {
+        MusicLogger.warn(PLAYER_TAG, 'duplicate completion ignored');
+        return;
+      }
+      this.lastCompletedAt = now;
       this.fadeValue = 0;
       this.nativePlayer.setVolume(0);
       this.syncCard(false);
@@ -557,6 +567,10 @@ export class MusicPlayerService {
         this.currentIndex = index;
         this.currentSong = songs[index];
         this.publishSong(songs[index]);
+        // 恢复的队列同样要补齐随机顺序，否则界面显示随机但 next 会退回顺序
+        if (this.mode === MusicPlayMode.SHUFFLE) {
+          this.buildShuffleOrder(index);
+        }
         const position = await MusicSettingsStore.getNumber(MusicConstants.PREF_QUEUE_POSITION, 0);
         AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_POSITION, position);
         AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_IS_PLAYING, false);
