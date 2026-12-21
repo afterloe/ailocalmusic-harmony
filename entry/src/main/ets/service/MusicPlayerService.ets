@@ -28,12 +28,25 @@ const INTERRUPT_HINT_UNMUTE: number = 7;
 const DEVICE_REASON_OLD_UNAVAILABLE: number = 2;
 const DEVICE_REASON_OVERRIDE: number = 3;
 // 切歌淡出时长：旧歌平滑退场后再换源，配合新歌淡入形成连续过渡
-const FADE_OUT_MS: number = 180;
+/** 切歌淡出时长：只需消除硬切的爆音，越短越无感 */
+const FADE_OUT_MS: number = 70;
+/** 双管线交叉淡化时长：主路淡出、备路淡入的重叠时间 */
+const CROSSFADE_MS: number = 380;
 
 export class MusicPlayerService {
   private static instance: MusicPlayerService | undefined = undefined;
 
-  private nativePlayer: MusicNativePlayer = MusicNativePlayer.getInstance();
+  /** 主/备两路原生播放管线：主路播放时备路预加载下一首，切歌时交叉淡化实现无缝衔接 */
+  private players: MusicNativePlayer[] = [new MusicNativePlayer(0), new MusicNativePlayer(1)];
+  private activeIndex: number = 0;
+  private slotFiles: (fs.File | undefined)[] = [undefined, undefined];
+  /** 备路已预加载的队列下标与歌曲 id（防止队列被编辑后错播） */
+  private preloadQueueIndex: number = -1;
+  private preloadSongId: number = -1;
+  private preloadReady: boolean = false;
+  private preloadTimer: number = -1;
+  private crossfadeTimer: number = -1;
+  private crossfading: boolean = false;
   private session: avSession.AVSession | undefined = undefined;
   private context: common.UIAbilityContext | undefined = undefined;
   private queue: MusicSongInfo[] = [];
@@ -42,7 +55,6 @@ export class MusicPlayerService {
   private mode: MusicPlayMode = MusicPlayMode.SEQUENCE;
   private shuffleOrder: number[] = [];
   private shuffleCursor: number = 0;
-  private currentFile: fs.File | undefined = undefined;
   private pendingAutoPlay: boolean = false;
   private sourcePrepared: boolean = false;
   /** 被系统/其他应用的音频焦点抢占而暂停（区别于用户手动暂停），中断结束后可自动续播 */
@@ -91,26 +103,210 @@ export class MusicPlayerService {
       this.effectEnabled = false;
     }
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_MODE, this.mode);
-    this.nativePlayer.init();
-    this.nativePlayer.setEventCallback((event: number, value: number) => {
-      this.handleNativeEvent(event, value);
+    MusicNativePlayer.setup((handle: number, event: number, value: number) => {
+      this.handleNativeEvent(handle, event, value);
     });
-    this.nativePlayer.setEffect(this.soundPreset);
+    this.player().setEffect(this.soundPreset);
+    this.standby().setEffect(this.soundPreset);
     await this.restoreQueue();
   }
 
-  private handleNativeEvent(event: number, value: number): void {
+  private player(): MusicNativePlayer {
+    return this.players[this.activeIndex];
+  }
+
+  private standbyIndex(): number {
+    return 1 - this.activeIndex;
+  }
+
+  private standby(): MusicNativePlayer {
+    return this.players[this.standbyIndex()];
+  }
+
+  private closeSlotFile(index: number): void {
+    const file = this.slotFiles[index];
+    this.slotFiles[index] = undefined;
+    if (file !== undefined) {
+      try {
+        fs.closeSync(file);
+      } catch (error) {
+        MusicLogger.warn(PLAYER_TAG, 'close slot file failed');
+      }
+    }
+  }
+
+  /**
+   * 备路预加载下一首：主路播放时另起一条解码管线准备下一曲。
+   * 预加载是同步的原生调用，延迟执行避免卡在切歌/起播的瞬间。
+   */
+  private schedulePreload(): void {
+    this.cancelPreloadTimer();
+    this.preloadTimer = setTimeout(() => {
+      this.preloadTimer = -1;
+      this.preloadNext();
+    }, 500);
+  }
+
+  private cancelPreloadTimer(): void {
+    if (this.preloadTimer !== -1) {
+      clearTimeout(this.preloadTimer);
+      this.preloadTimer = -1;
+    }
+  }
+
+  private cancelCrossfadeTimer(): void {
+    if (this.crossfadeTimer !== -1) {
+      clearTimeout(this.crossfadeTimer);
+      this.crossfadeTimer = -1;
+    }
+  }
+
+  /** 预判“下一首”（与 next() 的推进规则一致；随机模式下一轮顺序会重建，无法预知的场景不预加载） */
+  private computePreloadNextIndex(): number {
+    if (this.queue.length <= 1) {
+      return -1;
+    }
+    if (this.mode === MusicPlayMode.SHUFFLE) {
+      if (this.shuffleOrder.length === 0) {
+        return -1;
+      }
+      const cursor = this.shuffleCursor + 1;
+      if (cursor >= this.shuffleOrder.length) {
+        return -1;
+      }
+      return this.shuffleOrder[cursor];
+    }
+    return (this.currentIndex + 1) % this.queue.length;
+  }
+
+  private preloadNext(): void {
+    if (this.crossfading || !this.isPlaying()) {
+      return;
+    }
+    const nextIndex = this.computePreloadNextIndex();
+    if (nextIndex < 0 || nextIndex === this.currentIndex || nextIndex >= this.queue.length) {
+      return;
+    }
+    const song = this.queue[nextIndex];
+    if (this.preloadReady && this.preloadQueueIndex === nextIndex && this.preloadSongId === song.id) {
+      return;
+    }
+    const slot = this.standbyIndex();
+    const standby = this.players[slot];
+    this.preloadReady = false;
+    this.preloadQueueIndex = -1;
+    this.preloadSongId = -1;
+    standby.release();
+    this.closeSlotFile(slot);
+    try {
+      const file = fs.openSync(song.uri, fs.OpenMode.READ_ONLY);
+      this.slotFiles[slot] = file;
+      let size = 0;
+      try {
+        size = fs.statSync(file.fd).size;
+      } catch (error) {
+        size = 0;
+      }
+      standby.setEffect(this.soundPreset);
+      standby.setVolume(0);
+      standby.setSource(file.fd, size);
+      this.preloadQueueIndex = nextIndex;
+      this.preloadSongId = song.id;
+      standby.prepare(false);
+      MusicLogger.info(PLAYER_TAG, 'preload next index=' + nextIndex + ' songId=' + song.id +
+        ' slot=' + slot);
+    } catch (error) {
+      MusicLogger.warn(PLAYER_TAG, 'preload next failed: ' + JSON.stringify(error));
+      this.preloadQueueIndex = -1;
+      this.preloadSongId = -1;
+      this.closeSlotFile(slot);
+    }
+  }
+
+  /** 备路确实就绪且与目标一致时才走交叉淡化 */
+  private canCrossfadeTo(index: number): boolean {
+    if (!this.preloadReady || this.preloadQueueIndex !== index || index < 0 ||
+      index >= this.queue.length) {
+      return false;
+    }
+    return this.preloadSongId === this.queue[index].id;
+  }
+
+  /**
+   * 双管线交叉淡化切歌：备路（已预加载）起播并淡入，主路淡出后退役。
+   * 全程无静音间隙，效果等同系统音乐应用的无缝切歌。
+   */
+  private crossfadeTo(index: number): void {
+    const song = this.queue[index];
+    const oldIndex = this.activeIndex;
+    const newIndex = this.standbyIndex();
+    const oldPlayer = this.players[oldIndex];
+    const newPlayer = this.players[newIndex];
+    this.prepareSeq = this.prepareSeq + 1;
+    this.currentIndex = index;
+    this.currentSong = song;
+    if (this.mode === MusicPlayMode.SHUFFLE) {
+      const position = this.shuffleOrder.indexOf(index);
+      if (position >= 0) {
+        this.shuffleCursor = position;
+      }
+    }
+    this.publishSong(song);
+    this.bumpQueueVersion();
+    MusicLogger.info(PLAYER_TAG, 'crossfade to index=' + index + ' songId=' + song.id +
+      ' from slot=' + oldIndex + ' to slot=' + newIndex);
+    // 事件路由立即切到新管线，旧管线只负责淡出
+    this.activeIndex = newIndex;
+    this.preloadReady = false;
+    this.preloadQueueIndex = -1;
+    this.preloadSongId = -1;
+    this.sourcePrepared = true;
+    this.pendingAutoPlay = false;
+    this.crossfading = true;
+    this.stopFade();
+    this.fadeValue = 1.0;
+    newPlayer.cancelFade();
+    newPlayer.setVolume(0);
+    newPlayer.play();
+    newPlayer.startFade(1.0, CROSSFADE_MS);
+    oldPlayer.cancelFade();
+    oldPlayer.startFade(0.0, CROSSFADE_MS);
+    this.cancelCrossfadeTimer();
+    this.crossfadeTimer = setTimeout(() => {
+      this.crossfadeTimer = -1;
+      this.crossfading = false;
+      oldPlayer.pause();
+      oldPlayer.release();
+      this.closeSlotFile(oldIndex);
+      // 旧管线退役后再为新的下一首预加载
+      this.schedulePreload();
+    }, CROSSFADE_MS + 60);
+    this.persistQueue();
+  }
+
+  private handleNativeEvent(handle: number, event: number, value: number): void {
+    if (handle !== this.player().handle) {
+      // 备路管线的事件：只关心预加载完成，其余（含退役阶段）忽略
+      if (event === MusicNativeEvent.PREPARED && handle === this.standby().handle) {
+        this.preloadReady = this.preloadQueueIndex >= 0;
+        MusicLogger.info(PLAYER_TAG, 'preload ready index=' + this.preloadQueueIndex);
+      }
+      return;
+    }
     if (event === MusicNativeEvent.PREPARED) {
       this.sourcePrepared = true;
       this.applyEffectToPlayer();
       if (this.pendingAutoPlay) {
         this.pendingAutoPlay = false;
-        this.nativePlayer.play();
+        this.player().play();
       }
     } else if (event === MusicNativeEvent.PLAYING) {
       AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_IS_PLAYING, true);
       this.syncCard(true);
-      this.fadeTo(1.0, 500);
+      // 起播淡入：交叉淡化时由淡化曲线接管，普通起播 180ms 即可
+      if (!this.crossfading) {
+        this.fadeTo(1.0, 180);
+      }
       this.updateSessionState(true);
       this.startBackground();
       // 只在真正发出声音时记账；prepareSeq 相同的暂停/恢复不重复计入历史
@@ -120,6 +316,10 @@ export class MusicPlayerService {
         if (song !== undefined) {
           this.recordPlay(song.id);
         }
+      }
+      // 起播稳定后为下一首预加载（双管线），切歌时即可交叉淡化
+      if (!this.crossfading) {
+        this.schedulePreload();
       }
     } else if (event === MusicNativeEvent.PAUSED) {
       AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_IS_PLAYING, false);
@@ -133,7 +333,7 @@ export class MusicPlayerService {
       }
       this.lastCompletedAt = now;
       this.fadeValue = 0;
-      this.nativePlayer.setVolume(0);
+      this.player().setVolume(0);
       this.syncCard(false);
       this.onCompleted();
     } else if (event === MusicNativeEvent.ERROR) {
@@ -161,7 +361,7 @@ export class MusicPlayerService {
         this.systemInterrupted = false;
         this.persistQueue();
         this.fadeTo(0.0, 120, () => {
-          this.nativePlayer.pause();
+          this.player().pause();
         });
         MusicLogger.info(PLAYER_TAG, 'output device unavailable, pause playback reason=' + reason);
       }
@@ -180,7 +380,7 @@ export class MusicPlayerService {
         this.systemInterrupted = true;
         // 走淡出再暂停，避免被打断时出现爆音；不置 userPaused，便于之后自动续播
         this.fadeTo(0.0, 200, () => {
-          this.nativePlayer.pause();
+          this.player().pause();
         });
       }
       MusicLogger.info(PLAYER_TAG, 'audio focus interrupted hint=' + hint);
@@ -188,13 +388,13 @@ export class MusicPlayerService {
     }
     if (hint === INTERRUPT_HINT_DUCK) {
       if (this.isPlaying()) {
-        this.nativePlayer.startFade(0.3, 200);
+        this.player().startFade(0.3, 200);
       }
       return;
     }
     if (hint === INTERRUPT_HINT_UNDUCK) {
       if (this.isPlaying()) {
-        this.nativePlayer.startFade(1.0, 200);
+        this.player().startFade(1.0, 200);
       }
       return;
     }
@@ -314,6 +514,11 @@ export class MusicPlayerService {
     }
     this.prepareSeq = this.prepareSeq + 1;
     const seq = this.prepareSeq;
+    // 预加载命中：双管线交叉淡化，真正无缝切歌
+    if (autoPlay && this.isPlaying() && index !== this.currentIndex && this.canCrossfadeTo(index)) {
+      this.crossfadeTo(index);
+      return;
+    }
     this.currentIndex = index;
     const song = this.queue[index];
     this.currentSong = song;
@@ -372,18 +577,19 @@ export class MusicPlayerService {
     this.pendingAutoPlay = false;
     this.stopFade();
     this.fadeValue = 0;
-    this.nativePlayer.setVolume(0);
+    this.player().setVolume(0);
     try {
       const file = fs.openSync(song.uri, fs.OpenMode.READ_ONLY);
-      const previous = this.currentFile;
-      this.currentFile = file;
+      const slot = this.activeIndex;
+      const previous = this.slotFiles[slot];
+      this.slotFiles[slot] = file;
       let size = 0;
       try {
         size = fs.statSync(file.fd).size;
       } catch (error) {
         size = 0;
       }
-      this.nativePlayer.setSource(file.fd, size);
+      this.player().setSource(file.fd, size);
       if (previous !== undefined) {
         try {
           fs.closeSync(previous);
@@ -394,8 +600,8 @@ export class MusicPlayerService {
       if (seq !== this.prepareSeq) {
         return;
       }
-      this.nativePlayer.setEffect(this.soundPreset);
-      this.nativePlayer.prepare(autoPlay);
+      this.player().setEffect(this.soundPreset);
+      this.player().prepare(autoPlay);
     } catch (error) {
       MusicLogger.error(PLAYER_TAG, 'open source failed: ' + JSON.stringify(error));
     }
@@ -407,21 +613,21 @@ export class MusicPlayerService {
       this.fadeTimer = -1;
     }
     // 冻结原生渐变到当前增益，避免取消时音量跳变
-    this.nativePlayer.cancelFade();
+    this.player().cancelFade();
   }
 
   private fadeTo(target: number, durationMs: number, done?: () => void): void {
     this.stopFade();
     this.fadeValue = target;
     if (durationMs <= 0) {
-      this.nativePlayer.setVolume(target);
+      this.player().setVolume(target);
       if (done !== undefined) {
         done();
       }
       return;
     }
     // 渐变交给原生音频线程逐采样执行，JS 只用一个定时器衔接后续动作
-    this.nativePlayer.startFade(target, durationMs);
+    this.player().startFade(target, durationMs);
     if (done !== undefined) {
       this.fadeTimer = setTimeout(() => {
         this.fadeTimer = -1;
@@ -459,7 +665,7 @@ export class MusicPlayerService {
       this.playAt(this.currentIndex, true);
       return;
     }
-    this.nativePlayer.play();
+    this.player().play();
   }
 
   pause(): void {
@@ -467,7 +673,7 @@ export class MusicPlayerService {
     this.systemInterrupted = false;
     this.persistQueue();
     this.fadeTo(0.0, 260, () => {
-      this.nativePlayer.pause();
+      this.player().pause();
     });
   }
 
@@ -481,7 +687,7 @@ export class MusicPlayerService {
   }
 
   seek(timeMs: number): void {
-    this.nativePlayer.seek(timeMs);
+    this.player().seek(timeMs);
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_POSITION, timeMs);
     this.persistQueue();
   }
@@ -705,7 +911,7 @@ export class MusicPlayerService {
   }
 
   private applyEffectToPlayer(): void {
-    this.nativePlayer.setEffect(this.soundPreset);
+    this.player().setEffect(this.soundPreset);
   }
 
   private async ensureSession(): Promise<void> {
@@ -875,14 +1081,15 @@ export class MusicPlayerService {
       }
       this.session = undefined;
     }
-    this.nativePlayer.release();
-    if (this.currentFile !== undefined) {
-      try {
-        fs.closeSync(this.currentFile);
-      } catch (error) {
-        MusicLogger.warn(PLAYER_TAG, 'close file failed');
-      }
-      this.currentFile = undefined;
+    this.cancelPreloadTimer();
+    this.cancelCrossfadeTimer();
+    this.crossfading = false;
+    this.preloadReady = false;
+    this.preloadQueueIndex = -1;
+    this.preloadSongId = -1;
+    for (let i = 0; i < this.players.length; i++) {
+      this.players[i].release();
+      this.closeSlotFile(i);
     }
   }
 }

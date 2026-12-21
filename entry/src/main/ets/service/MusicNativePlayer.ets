@@ -14,82 +14,75 @@ export enum MusicNativeEvent {
   DEVICE_CHANGE = 9
 }
 
-export type MusicNativeEventCallback = (event: number, value: number) => void;
+export type MusicNativeEventCallback = (handle: number, event: number, value: number) => void;
 
+/**
+ * 原生播放管线句柄。主/备两路实例共用同一套原生实现：
+ * 主路播放时备路可提前预加载下一首，切歌时交叉淡化实现无缝衔接。
+ */
 export class MusicNativePlayer {
-  private static instance: MusicNativePlayer | undefined = undefined;
-  private eventCallback: MusicNativeEventCallback | undefined = undefined;
+  readonly handle: number;
 
-  static getInstance(): MusicNativePlayer {
-    if (MusicNativePlayer.instance === undefined) {
-      MusicNativePlayer.instance = new MusicNativePlayer();
-    }
-    return MusicNativePlayer.instance;
+  constructor(handle: number) {
+    this.handle = handle;
   }
 
-  init(): void {
-    nativePlayer.create();
-    nativePlayer.setCallback((event: number, value: number) => {
-      const callback = this.eventCallback;
-      if (callback !== undefined) {
-        callback(event, value);
-      }
-    });
-  }
-
-  setEventCallback(callback: MusicNativeEventCallback): void {
-    this.eventCallback = callback;
+  /** 创建主/备两路播放管线并注册统一事件回调（事件带 handle 用于区分管线） */
+  static setup(callback: MusicNativeEventCallback): void {
+    nativePlayer.create(0);
+    nativePlayer.create(1);
+    nativePlayer.setCallback(callback);
   }
 
   setSource(fd: number, size: number): number {
-    return nativePlayer.setSource(fd, size);
+    return nativePlayer.setSource(this.handle, fd, size);
   }
 
   prepare(autoPlay: boolean): number {
-    return nativePlayer.prepare(autoPlay);
+    return nativePlayer.prepare(this.handle, autoPlay);
   }
 
   play(): number {
-    return nativePlayer.play();
+    return nativePlayer.play(this.handle);
   }
 
   pause(): number {
-    return nativePlayer.pause();
+    return nativePlayer.pause(this.handle);
   }
 
   stop(): number {
-    return nativePlayer.stop();
+    return nativePlayer.stop(this.handle);
   }
 
   release(): number {
-    return nativePlayer.release();
+    return nativePlayer.release(this.handle);
   }
 
   seek(positionMs: number): number {
-    return nativePlayer.seek(positionMs);
+    return nativePlayer.seek(this.handle, positionMs);
   }
 
   setVolume(volume: number): void {
-    nativePlayer.setVolume(volume);
+    nativePlayer.setVolume(this.handle, volume);
   }
 
   startFade(targetVolume: number, durationMs: number): void {
-    nativePlayer.startFade(targetVolume, durationMs);
+    nativePlayer.startFade(this.handle, targetVolume, durationMs);
   }
 
   cancelFade(): void {
-    nativePlayer.cancelFade();
+    nativePlayer.cancelFade(this.handle);
   }
 
   setEffect(mode: number): void {
-    nativePlayer.setEffect(mode);
+    nativePlayer.setEffect(this.handle, mode);
   }
 
   getPosition(): number {
-    return nativePlayer.getPosition();
+    return nativePlayer.getPosition(this.handle);
   }
 
   getDuration(): number {
-    return nativePlayer.getDuration();
+    return nativePlayer.getDuration(this.handle);
   }
 }

@@ -78,7 +78,9 @@ private:
     void ApplyOutputFormat(OH_AVFormat *format);
 
     int CreateRenderer();
-    void DestroyPipeline();
+    void DestroyRenderer();
+    // releaseRenderer=false 时仅暂停并保留渲染器，切歌复用可省掉音频服务重建开销
+    void DestroyPipeline(bool releaseRenderer = true);
     void Emit(int event, int64_t value);
     void UpdatePosition();
     int64_t CurrentPositionLocked();
@@ -109,6 +111,9 @@ private:
     int32_t sampleRate_ = 44100;
     int32_t channelCount_ = 2;
     int32_t outputSampleFormat_ = 1;
+    /** 当前渲染器实际配置，用于切歌时判断能否复用 */
+    int32_t rendererSampleRate_ = 0;
+    int32_t rendererChannelCount_ = 0;
 
     int64_t durationMs_ = 0;
     std::atomic<int64_t> baseMs_{0};

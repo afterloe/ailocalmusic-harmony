@@ -82,7 +82,8 @@ int NativePlayer::Prepare(bool autoPlay) {
         Emit(EVENT_ERROR, 1001);
         return -1;
     }
-    DestroyPipeline();
+    // 切歌时保留渲染器，仅在采样率/声道变化时才重建
+    DestroyPipeline(false);
     flushEpoch_.fetch_add(1);
     pipelineActive_.store(true);
     released_.store(false);
@@ -216,6 +217,11 @@ int NativePlayer::Prepare(bool autoPlay) {
     dsp_.Configure(sampleRate_);
     dsp_.SetMode(effectMode_.load());
 
+    // 采样率/声道与现有渲染器不一致时按新格式重建，否则保留渲染器复用以减少切歌延迟
+    if (renderer_ != nullptr &&
+        (rendererSampleRate_ != sampleRate_ || rendererChannelCount_ != channelCount_)) {
+        DestroyRenderer();
+    }
     if (CreateRenderer() != 0) {
         Emit(EVENT_ERROR, 1010);
         DestroyPipeline();
@@ -232,6 +238,10 @@ int NativePlayer::Prepare(bool autoPlay) {
 }
 
 int NativePlayer::CreateRenderer() {
+    if (renderer_ != nullptr) {
+        // 切歌复用同一渲染器（采样率/声道一致），跳过音频服务重连，避免起播延迟
+        return 0;
+    }
     OH_AudioStreamBuilder *builder = nullptr;
     if (OH_AudioStreamBuilder_Create(&builder, AUDIOSTREAM_TYPE_RENDERER) != 0 || builder == nullptr) {
         return -1;
@@ -252,6 +262,10 @@ int NativePlayer::CreateRenderer() {
         result = -1;
     }
     OH_AudioStreamBuilder_Destroy(builder);
+    if (result == 0) {
+        rendererSampleRate_ = sampleRate_;
+        rendererChannelCount_ = channelCount_;
+    }
     return result;
 }
 
@@ -378,17 +392,17 @@ void NativePlayer::EndCallback() {
     }
 }
 
-void NativePlayer::DestroyPipeline() {
+void NativePlayer::DestroyPipeline(bool releaseRenderer) {
     pipelineActive_.store(false);
     ringCondition_.notify_all();
     prepared_.store(false);
     playing_.store(false);
     completed_.store(false);
-    OH_AudioRenderer *renderer = renderer_;
-    renderer_ = nullptr;
-    if (renderer != nullptr) {
-        OH_AudioRenderer_Stop(renderer);
-        OH_AudioRenderer_Release(renderer);
+    if (renderer_ != nullptr) {
+        OH_AudioRenderer_Pause(renderer_);
+        if (releaseRenderer) {
+            DestroyRenderer();
+        }
     }
     OH_AVCodec *codec = codec_;
     codec_ = nullptr;
@@ -422,6 +436,17 @@ void NativePlayer::DestroyPipeline() {
     if (trackFormat_ != nullptr) {
         OH_AVFormat_Destroy(trackFormat_);
         trackFormat_ = nullptr;
+    }
+}
+
+void NativePlayer::DestroyRenderer() {
+    OH_AudioRenderer *renderer = renderer_;
+    renderer_ = nullptr;
+    rendererSampleRate_ = 0;
+    rendererChannelCount_ = 0;
+    if (renderer != nullptr) {
+        OH_AudioRenderer_Stop(renderer);
+        OH_AudioRenderer_Release(renderer);
     }
 }
 
