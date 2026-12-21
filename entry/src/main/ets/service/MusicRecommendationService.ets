@@ -762,7 +762,8 @@ export class MusicRecommendationService {
         items.push(rec);
       }
     }
-    result.items = MusicRecommendationService.diversifyItems(items, eligible, count, usedIds);
+    result.items = MusicRecommendationService.spreadByArtist(
+      MusicRecommendationService.diversifyItems(items, eligible, count, usedIds));
     return result;
   }
 
@@ -1035,6 +1036,47 @@ export class MusicRecommendationService {
       }
     }
     return undefined;
+  }
+
+  /**
+   * 按歌手轮转混排：先按歌手分组，再逐轮从每个歌手取一首。
+   * 在满足“同歌手最多 2 首”的前提下，避免同一歌手的歌连续出现。
+   */
+  static spreadByArtist(items: MusicRecommendationItem[]): MusicRecommendationItem[] {
+    if (items.length <= 2) {
+      return items;
+    }
+    const groups: Map<string, MusicRecommendationItem[]> = new Map<string, MusicRecommendationItem[]>();
+    const order: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const key = items[i].artist.length > 0 ? items[i].artist : '未知';
+      const stored = groups.get(key);
+      if (stored === undefined) {
+        groups.set(key, [items[i]]);
+        order.push(key);
+      } else {
+        stored.push(items[i]);
+      }
+    }
+    if (order.length <= 1) {
+      return items;
+    }
+    const result: MusicRecommendationItem[] = [];
+    let progressed = true;
+    while (progressed && result.length < items.length) {
+      progressed = false;
+      for (let i = 0; i < order.length && result.length < items.length; i++) {
+        const group = groups.get(order[i]);
+        if (group !== undefined && group.length > 0) {
+          const next = group.shift();
+          if (next !== undefined) {
+            result.push(next);
+            progressed = true;
+          }
+        }
+      }
+    }
+    return result;
   }
 
   private static diversifyItems(items: MusicRecommendationItem[], allSongs: MusicSongInfo[], count: number,
@@ -1962,7 +2004,7 @@ export class MusicRecommendationService {
       }
     }
 
-    result.items = items;
+    result.items = MusicRecommendationService.spreadByArtist(items);
     MusicLogger.info(RECOMMEND_TAG, 'local fallback with ' + items.length + ' items (diversified)');
     return result;
   }

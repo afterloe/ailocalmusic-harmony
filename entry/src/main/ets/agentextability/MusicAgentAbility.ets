@@ -336,7 +336,7 @@ export default class MusicAgentAbility extends AgentExtensionAbility {
       this.updateStatus(taskId, TaskState.FAILED, '推荐中的歌曲均不在本地音乐库');
       return;
     }
-    result.items = items;
+    result.items = MusicRecommendationService.spreadByArtist(items);
     await this.persistRecommendation(result);
     this.updateStatus(taskId, TaskState.COMPLETED,
       '已写入 AI 推荐，共 ' + items.length + ' 首');
