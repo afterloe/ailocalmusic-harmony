@@ -1,41 +1,56 @@
 {
-  "app": {
-    "products": [
+  app: {
+    products: [
       {
-        "name": "default",
-        "signingConfig": "default",
-        "targetSdkVersion": "26.0.1",
-        "compatibleSdkVersion": "6.1.1(24)",
-        "runtimeOS": "HarmonyOS",
-        "buildOption": {
-          "strictMode": {
-            "caseSensitiveCheck": true,
-            "useNormalizedOHMUrl": true
-          }
-        }
-      }
+        name: 'default',
+        signingConfig: 'default',
+        targetSdkVersion: '26.0.1',
+        compatibleSdkVersion: '6.1.1(24)',
+        runtimeOS: 'HarmonyOS',
+        buildOption: {
+          strictMode: {
+            caseSensitiveCheck: true,
+            useNormalizedOHMUrl: true,
+          },
+        },
+      },
     ],
-    "buildModeSet": [
+    buildModeSet: [
       {
-        "name": "debug",
+        name: 'debug',
       },
       {
-        "name": "release"
-      }
-    ]
+        name: 'release',
+      },
+    ],
+    signingConfigs: [
+      {
+        name: 'default',
+        type: 'HarmonyOS',
+        material: {
+          certpath: 'C:\\Users\\admin\\.ohos\\config\\default_ailocalmusic-harmony_DQjvhaKEvuVeOZp4Ln9ReEUSsv6CwHNOFaCSDdJsdTg=.cer',
+          keyAlias: 'debugKey',
+          keyPassword: '0000001a8a93ef62582c2a689aa848285d8423d60819e08cf9a2eaac66766a3eadd8d081e52111f9419a',
+          profile: 'C:\\Users\\admin\\.ohos\\config\\default_ailocalmusic-harmony_DQjvhaKEvuVeOZp4Ln9ReEUSsv6CwHNOFaCSDdJsdTg=.p7b',
+          signAlg: 'SHA256withECDSA',
+          storeFile: 'C:\\Users\\admin\\.ohos\\config\\default_ailocalmusic-harmony_DQjvhaKEvuVeOZp4Ln9ReEUSsv6CwHNOFaCSDdJsdTg=.p12',
+          storePassword: '0000001a8a93ef62582c2a689aa848285d8423d60819e08cf9a2eaac66766a3eadd8d081e52111f9419a',
+        },
+      },
+    ],
   },
-  "modules": [
+  modules: [
     {
-      "name": "entry",
-      "srcPath": "./entry",
-      "targets": [
+      name: 'entry',
+      srcPath: './entry',
+      targets: [
         {
-          "name": "default",
-          "applyToProducts": [
-            "default"
-          ]
-        }
-      ]
-    }
-  ]
+          name: 'default',
+          applyToProducts: [
+            'default',
+          ],
+        },
+      ],
+    },
+  ],
 }
