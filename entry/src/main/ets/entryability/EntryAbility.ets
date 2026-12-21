@@ -53,6 +53,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate(MusicConstants.KEY_DARK_MODE,
       this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
     AppStorage.setOrCreate('app_skin', 0);
+    AppStorage.setOrCreate(MusicConstants.KEY_APP_FOREGROUND, true);
     AppStorage.setOrCreate(MusicCarMode.KEY_ON_HICAR, false);
     this.initCarMode();
     this.bindThemeEnvironment();
@@ -414,8 +415,19 @@ export default class EntryAbility extends UIAbility {
     this.pageLoaded = false;
   }
 
+  /**
+   * 从实况窗/灵动岛、桌面卡片或应用图标再次拉起时走这里。
+   * 正在播放时标记一次“跳转播放页”请求，由 Index 侧消费，
+   * 避免只把应用拉到首页而不进入当前歌曲的播放界面。
+   */
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onNewWant');
+    AppStorage.setOrCreate(MusicConstants.KEY_ROUTE_PLAYER, true);
+  }
+
   onForeground(): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
+    AppStorage.setOrCreate(MusicConstants.KEY_APP_FOREGROUND, true);
     // 后台期间系统可能已切换深浅色；回到前台主动对齐一次，避免沿用旧的系统栏/图标状态
     const nowDark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     const knownDark = AppStorage.get<boolean>(MusicConstants.KEY_DARK_MODE);
@@ -429,5 +441,7 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
+    // 停止页面高频定时器/动画，防止后台空转在回到前台时集中排空渲染任务导致卡死
+    AppStorage.setOrCreate(MusicConstants.KEY_APP_FOREGROUND, false);
   }
 }

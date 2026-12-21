@@ -21,6 +21,10 @@ export class MusicConstants {
   static readonly KEY_HISTORY_VERSION: string = 'app_history_version';
   /** 一次性标记：从迷你播放器进入播放页时自动展开播放列表 */
   static readonly KEY_OPEN_PLAYER_QUEUE: string = 'app_open_player_queue';
+  /** 应用是否在前台：页面的高频定时器/动画据此启停，避免后台空转堆积渲染任务 */
+  static readonly KEY_APP_FOREGROUND: string = 'app_foreground';
+  /** 一次性标记：从实况窗/卡片再次拉起应用时，请求跳转当前歌曲播放页 */
+  static readonly KEY_ROUTE_PLAYER: string = 'app_route_player';
 
   static readonly HISTORY_RETENTION_DAYS: number = 7;
 

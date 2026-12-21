@@ -29,6 +29,7 @@ export struct PlayerPage {
   @StorageLink('app_player_artist') artist: string = '';
   @StorageLink('app_player_album') album: string = '';
   @StorageLink('app_player_isPlaying') @Watch('onPlayingChanged') isPlaying: boolean = false;
+  @StorageProp('app_foreground') @Watch('onAppForegroundChanged') appForeground: boolean = true;
   @StorageLink('app_player_positionMs') positionMs: number = 0;
   @StorageLink('app_player_durationMs') durationMs: number = 0;
   @StorageLink('app_player_mode') mode: number = 0;
@@ -89,7 +90,7 @@ export struct PlayerPage {
   }
 
   private startWave(): void {
-    if (this.waveTimer !== -1) {
+    if (this.waveTimer !== -1 || !this.appForeground) {
       return;
     }
     this.waveTimer = setInterval(() => {
@@ -105,7 +106,16 @@ export struct PlayerPage {
   }
 
   private onPlayingChanged(): void {
-    if (this.isPlaying) {
+    if (this.isPlaying && this.appForeground) {
+      this.startWave();
+    } else {
+      this.stopWave();
+    }
+  }
+
+  /** 后台停止 90ms 的 Canvas 重绘，避免回前台时集中排空渲染任务造成主线程卡死 */
+  private onAppForegroundChanged(): void {
+    if (this.appForeground && this.isPlaying) {
       this.startWave();
     } else {
       this.stopWave();
@@ -846,5 +856,13 @@ export struct PlayerPage {
       })
     }
     .hideTitleBar(true)
+    .onShown(() => {
+      if (this.isPlaying && this.appForeground) {
+        this.startWave();
+      }
+    })
+    .onHidden(() => {
+      this.stopWave();
+    })
   }
 }

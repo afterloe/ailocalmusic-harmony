@@ -23,16 +23,22 @@ struct Index {
   private vinylTimer: number = -1;
   @StorageLink('app_bottom_inset') bottomInset: number = 0;
   @StorageLink('app_player_isPlaying') @Watch('onPlayingChanged') isPlaying: boolean = false;
+  @StorageProp('app_foreground') @Watch('onAppForegroundChanged') appForeground: boolean = true;
+  @StorageProp('app_route_player') @Watch('onRoutePlayerRequested') routePlayer: boolean = false;
 
   aboutToAppear(): void {
-    if (this.isPlaying) {
+    if (this.isPlaying && this.appForeground) {
       this.startVinyl();
     }
   }
 
   private startVinyl(): void {
-    if (this.vinylTimer !== -1) {
+    if (this.vinylTimer !== -1 || !this.appForeground) {
       return;
+    }
+    // 长时间运行后收敛角度，避免数值无限增大
+    if (this.vinylAngle > 36000) {
+      this.vinylAngle = this.vinylAngle % 360;
     }
     this.vinylTimer = setInterval(() => {
       // 不取模：角度持续递增，避免 354°→0° 时出现反向回弹（上发条感）
@@ -48,11 +54,35 @@ struct Index {
   }
 
   private onPlayingChanged(): void {
-    if (this.isPlaying) {
+    if (this.isPlaying && this.appForeground) {
       this.startVinyl();
     } else {
       this.stopVinyl();
     }
+  }
+
+  private onAppForegroundChanged(): void {
+    if (this.appForeground && this.isPlaying) {
+      this.startVinyl();
+    } else {
+      this.stopVinyl();
+    }
+  }
+
+  /** 消费“从实况窗/灵动岛拉起后跳播放页”的一次性请求 */
+  private onRoutePlayerRequested(): void {
+    if (!this.routePlayer) {
+      return;
+    }
+    AppStorage.setOrCreate(MusicConstants.KEY_ROUTE_PLAYER, false);
+    if (!this.isPlaying) {
+      return;
+    }
+    const names: string[] = this.navStack.getAllPathName();
+    if (names.length > 0 && names[names.length - 1] === 'player') {
+      return;
+    }
+    this.navStack.pushPath({ name: 'player' });
   }
 
   @Builder
@@ -207,7 +237,7 @@ struct Index {
             .margin({ left: 10 })
             .shadow({ radius: 14, color: MusicSkin.alphaAccent(this.appSkin, '3D'), offsetY: 4 })
             .rotate({ angle: this.vinylAngle })
-            .animation({ duration: 120, curve: Curve.Linear })
+            .animation({ duration: 100, curve: Curve.Linear })
             .onClick(() => {
               // 唱片入口保持原样：只进播放页，不自动展开播放列表
               AppStorage.setOrCreate(MusicConstants.KEY_OPEN_PLAYER_QUEUE, false);
