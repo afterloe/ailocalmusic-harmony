@@ -242,6 +242,10 @@ int NativePlayer::CreateRenderer() {
     OH_AudioStreamBuilder_SetEncodingType(builder, AUDIOSTREAM_ENCODING_TYPE_RAW);
     OH_AudioStreamBuilder_SetRendererInfo(builder, AUDIOSTREAM_USAGE_MUSIC);
     OH_AudioStreamBuilder_SetRendererWriteDataCallback(builder, OnWriteData, this);
+    // 音频焦点被其他应用（广告/短视频/来电等）抢占或归还时回调，事件转交 JS 层做暂停/自动续播
+    OH_AudioStreamBuilder_SetRendererInterruptCallback(builder, OnInterrupt, this);
+    // 输出设备变化（拔耳机/蓝牙断开等）时回调，事件转交 JS 层决定暂停
+    OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback(builder, OnOutputDeviceChange, this);
     int result = 0;
     if (OH_AudioStreamBuilder_GenerateRenderer(builder, &renderer_) != 0) {
         renderer_ = nullptr;
@@ -249,6 +253,30 @@ int NativePlayer::CreateRenderer() {
     }
     OH_AudioStreamBuilder_Destroy(builder);
     return result;
+}
+
+void NativePlayer::OnInterrupt(OH_AudioRenderer *renderer, void *userData,
+                               OH_AudioInterrupt_ForceType type, OH_AudioInterrupt_Hint hint) {
+    auto *self = static_cast<NativePlayer *>(userData);
+    if (self == nullptr) {
+        return;
+    }
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "audio interrupt type=%{public}d hint=%{public}d",
+                 static_cast<int32_t>(type), static_cast<int32_t>(hint));
+    // 编码后上报：value = type * 100 + hint，由 JS 层决定暂停/自动续播策略
+    self->Emit(EVENT_INTERRUPT, static_cast<int64_t>(type) * 100 + static_cast<int64_t>(hint));
+}
+
+void NativePlayer::OnOutputDeviceChange(OH_AudioRenderer *renderer, void *userData,
+                                        OH_AudioStream_DeviceChangeReason reason) {
+    auto *self = static_cast<NativePlayer *>(userData);
+    if (self == nullptr) {
+        return;
+    }
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "audio output device changed reason=%{public}d", static_cast<int32_t>(reason));
+    self->Emit(EVENT_DEVICE_CHANGE, static_cast<int64_t>(reason));
 }
 
 int NativePlayer::Play() {

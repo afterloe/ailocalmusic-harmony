@@ -16,6 +16,17 @@ import { MusicCardService } from './MusicCardService';
 import { MusicSoundEffectUtil } from '../model/MusicSoundEffect';
 
 const PLAYER_TAG: string = 'MusicPlayerService';
+/** 音频中断提示（OH_AudioInterrupt_Hint） */
+const INTERRUPT_HINT_RESUME: number = 1;
+const INTERRUPT_HINT_PAUSE: number = 2;
+const INTERRUPT_HINT_STOP: number = 3;
+const INTERRUPT_HINT_DUCK: number = 4;
+const INTERRUPT_HINT_UNDUCK: number = 5;
+const INTERRUPT_HINT_MUTE: number = 6;
+const INTERRUPT_HINT_UNMUTE: number = 7;
+/** 输出设备变化原因（OH_AudioStream_DeviceChangeReason） */
+const DEVICE_REASON_OLD_UNAVAILABLE: number = 2;
+const DEVICE_REASON_OVERRIDE: number = 3;
 // 切歌淡出时长：旧歌平滑退场后再换源，配合新歌淡入形成连续过渡
 const FADE_OUT_MS: number = 180;
 
@@ -34,6 +45,10 @@ export class MusicPlayerService {
   private currentFile: fs.File | undefined = undefined;
   private pendingAutoPlay: boolean = false;
   private sourcePrepared: boolean = false;
+  /** 被系统/其他应用的音频焦点抢占而暂停（区别于用户手动暂停），中断结束后可自动续播 */
+  private systemInterrupted: boolean = false;
+  /** 用户最近一次操作是主动暂停：中断结束时不再自动续播 */
+  private userPaused: boolean = false;
   private effectEnabled: boolean = true;
   private queueSource: string = '本地歌曲';
   private artworkUri: string = '';
@@ -128,6 +143,68 @@ export class MusicPlayerService {
       this.handleTime(value);
     } else if (event === MusicNativeEvent.DURATION) {
       AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_DURATION, value);
+    } else if (event === MusicNativeEvent.INTERRUPT) {
+      this.handleInterrupt(value);
+    } else if (event === MusicNativeEvent.DEVICE_CHANGE) {
+      this.handleDeviceChange(value);
+    }
+  }
+
+  /**
+   * 输出设备变化（官方建议：设备不可用时暂停播放）。
+   * 拔耳机/蓝牙断开时立即淡出暂停，避免声音外放；视为用户暂停，不自动续播。
+   */
+  private handleDeviceChange(reason: number): void {
+    if (reason === DEVICE_REASON_OLD_UNAVAILABLE || reason === DEVICE_REASON_OVERRIDE) {
+      if (this.isPlaying()) {
+        this.userPaused = true;
+        this.systemInterrupted = false;
+        this.persistQueue();
+        this.fadeTo(0.0, 120, () => {
+          this.nativePlayer.pause();
+        });
+        MusicLogger.info(PLAYER_TAG, 'output device unavailable, pause playback reason=' + reason);
+      }
+    }
+  }
+
+  /**
+   * 处理音频焦点中断（其他应用广告/短视频/来电等抢占焦点）：
+   * 被抢占时暂停并标记「系统中断」；中断结束（RESUME/UNMUTE）且用户没手动暂停时自动续播，
+   * 对齐系统音乐应用的播控体验。DUCK/UNDUCK 只做音量压低与恢复。
+   */
+  private handleInterrupt(value: number): void {
+    const hint = Math.round(value % 100);
+    if (hint === INTERRUPT_HINT_PAUSE || hint === INTERRUPT_HINT_STOP || hint === INTERRUPT_HINT_MUTE) {
+      if (this.isPlaying()) {
+        this.systemInterrupted = true;
+        // 走淡出再暂停，避免被打断时出现爆音；不置 userPaused，便于之后自动续播
+        this.fadeTo(0.0, 200, () => {
+          this.nativePlayer.pause();
+        });
+      }
+      MusicLogger.info(PLAYER_TAG, 'audio focus interrupted hint=' + hint);
+      return;
+    }
+    if (hint === INTERRUPT_HINT_DUCK) {
+      if (this.isPlaying()) {
+        this.nativePlayer.startFade(0.3, 200);
+      }
+      return;
+    }
+    if (hint === INTERRUPT_HINT_UNDUCK) {
+      if (this.isPlaying()) {
+        this.nativePlayer.startFade(1.0, 200);
+      }
+      return;
+    }
+    if (hint === INTERRUPT_HINT_RESUME || hint === INTERRUPT_HINT_UNMUTE) {
+      const wasInterrupted = this.systemInterrupted;
+      this.systemInterrupted = false;
+      if (wasInterrupted && !this.userPaused && !this.isPlaying()) {
+        MusicLogger.info(PLAYER_TAG, 'audio focus returned, auto resume');
+        this.play();
+      }
     }
   }
 
@@ -230,6 +307,10 @@ export class MusicPlayerService {
   async playAt(index: number, autoPlay: boolean): Promise<void> {
     if (index < 0 || index >= this.queue.length) {
       return;
+    }
+    if (autoPlay) {
+      this.userPaused = false;
+      this.systemInterrupted = false;
     }
     this.prepareSeq = this.prepareSeq + 1;
     const seq = this.prepareSeq;
@@ -367,6 +448,8 @@ export class MusicPlayerService {
   }
 
   play(): void {
+    this.userPaused = false;
+    this.systemInterrupted = false;
     if (this.currentSong === undefined && this.queue.length > 0) {
       this.playAt(0, true);
       return;
@@ -380,6 +463,8 @@ export class MusicPlayerService {
   }
 
   pause(): void {
+    this.userPaused = true;
+    this.systemInterrupted = false;
     this.persistQueue();
     this.fadeTo(0.0, 260, () => {
       this.nativePlayer.pause();

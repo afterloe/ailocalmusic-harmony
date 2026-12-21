@@ -7,7 +7,11 @@ export enum MusicNativeEvent {
   COMPLETED = 4,
   ERROR = 5,
   TIME = 6,
-  DURATION = 7
+  DURATION = 7,
+  /** 音频焦点中断：value = forceType * 100 + hint */
+  INTERRUPT = 8,
+  /** 音频输出设备变化：value = OH_AudioStream_DeviceChangeReason */
+  DEVICE_CHANGE = 9
 }
 
 export type MusicNativeEventCallback = (event: number, value: number) => void;

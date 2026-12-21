@@ -10,10 +10,12 @@
 
 #include <multimedia/player_framework/native_avbuffer.h>
 #include <multimedia/player_framework/native_avcodec_audiocodec.h>
+#include <multimedia/player_framework/native_avcodec_base.h>
 #include <multimedia/player_framework/native_avdemuxer.h>
 #include <multimedia/player_framework/native_avformat.h>
 #include <multimedia/player_framework/native_avsource.h>
 #include <ohaudio/native_audiorenderer.h>
+#include <ohaudio/native_audiostreambuilder.h>
 
 #include "dsp.h"
 
@@ -24,7 +26,11 @@ enum PlayerEvent {
     EVENT_COMPLETED = 4,
     EVENT_ERROR = 5,
     EVENT_TIME = 6,
-    EVENT_DURATION = 7
+    EVENT_DURATION = 7,
+    // 音频焦点被其他应用抢占/归还：value = type * 100 + hint
+    EVENT_INTERRUPT = 8,
+    // 音频输出设备变化：value = OH_AudioStream_DeviceChangeReason
+    EVENT_DEVICE_CHANGE = 9
 };
 
 class NativePlayer {
@@ -58,6 +64,10 @@ private:
     static void OnNewOutputBuffer(OH_AVCodec *codec, uint32_t index, OH_AVBuffer *buffer, void *userData);
     static OH_AudioData_Callback_Result OnWriteData(
         OH_AudioRenderer *renderer, void *userData, void *audioData, int32_t audioDataSize);
+    static void OnInterrupt(OH_AudioRenderer *renderer, void *userData,
+                            OH_AudioInterrupt_ForceType type, OH_AudioInterrupt_Hint hint);
+    static void OnOutputDeviceChange(OH_AudioRenderer *renderer, void *userData,
+                                     OH_AudioStream_DeviceChangeReason reason);
 
     void HandleInputBuffer(uint32_t index, OH_AVBuffer *buffer);
     OH_AudioData_Callback_Result HandleWriteData(void *audioData, int32_t audioDataSize);
