@@ -1,7 +1,8 @@
 import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { wantAgent, WantAgent, Want, common } from '@kit.AbilityKit';
-import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { MusicSongInfo } from '../model/MusicSongInfo';
 import { MusicPlayMode, MusicPlayModeUtil } from '../model/MusicPlayMode';
@@ -71,7 +72,7 @@ export class MusicPlayerService {
   private interruptStartedAt: number = 0;
   private effectEnabled: boolean = true;
   private queueSource: string = '本地歌曲';
-  private artworkUri: string = '';
+  private artworkPixelMap: image.PixelMap | undefined = undefined;
   private soundPreset: number = 0;
   private soundBands: number[] = [0, 0, 0, 0, 0];
   private bgRunning: boolean = false;
@@ -839,28 +840,44 @@ export class MusicPlayerService {
     return this.queueSource;
   }
 
-  private async ensureArtworkUri(): Promise<string> {
-    if (this.artworkUri.length > 0) {
-      return this.artworkUri;
+  /**
+   * 播控/灵动岛胶囊封面：必须上报 PixelMap（AVMetadata.mediaImage 传 URI 字符串时，
+   * 系统 AVSessionItem.CheckUseAVMetaData 中 GetMediaImage() 为 null，
+   * 元数据变化不会触发实况窗胶囊刷新，切歌后胶囊会一直停在旧歌名，
+   * 只有播放/暂停状态变化时才顺带刷新）。
+   * 按 256x256 解码一次并缓存，避免每次切歌都传整张 600x600 像素。
+   */
+  private async ensureArtworkPixelMap(): Promise<image.PixelMap | undefined> {
+    if (this.artworkPixelMap !== undefined) {
+      return this.artworkPixelMap;
     }
     try {
       const context = this.context !== undefined ? this.context : MusicAppContextHolder.tryGetContext();
       if (context === undefined) {
-        return '';
+        return undefined;
       }
       const data = await context.resourceManager.getRawFileContent('disc_cover.png');
-      const path = context.cacheDir + '/disc_cover.png';
-      const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      const source = image.createImageSource(data.buffer as ArrayBuffer);
+      let pixelMap: image.PixelMap | undefined = undefined;
       try {
-        fs.writeSync(file.fd, data.buffer);
+        const options: image.DecodingOptions = {
+          desiredSize: { width: 256, height: 256 }
+        };
+        pixelMap = await source.createPixelMap(options);
       } finally {
-        fs.closeSync(file);
+        try {
+          await source.release();
+        } catch (releaseError) {
+          // ignore release failure
+        }
       }
-      this.artworkUri = fileUri.getUriFromPath(path);
+      if (pixelMap !== undefined) {
+        this.artworkPixelMap = pixelMap;
+      }
     } catch (error) {
       MusicLogger.warn(PLAYER_TAG, 'prepare artwork failed');
     }
-    return this.artworkUri;
+    return this.artworkPixelMap;
   }
 
   private bumpQueueVersion(): void {
@@ -1094,7 +1111,7 @@ export class MusicPlayerService {
       return;
     }
     try {
-      const artwork = await this.ensureArtworkUri();
+      const artwork = await this.ensureArtworkPixelMap();
       // 以真正下发时刻的歌曲为准：等待期间又切了歌，也不会把旧歌写回去
       const song = this.currentSong;
       if (song === undefined) {
@@ -1107,7 +1124,7 @@ export class MusicPlayerService {
         album: song.album,
         duration: song.duration
       };
-      if (artwork.length > 0) {
+      if (artwork !== undefined) {
         metadata.mediaImage = artwork;
       }
       await session.setAVMetadata(metadata);
