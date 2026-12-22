@@ -20,6 +20,15 @@ const SHEET_DIVIDER: string = '#EBEDF2';
 const DARK_TEXT_DIM: string = '#6F7A8E';
 const DARK_TEXT_FAINT: string = '#96A0B5';
 
+/**
+ * 稳定的伪随机数（0~1）：基于歌曲种子、音柱下标与盐值生成。
+ * 同一首歌内每次重绘结果一致，避免宽度/起点逐帧闪烁。
+ */
+function waveHash(seed: number, index: number, salt: number): number {
+  const value = Math.sin(seed * 12.9898 + index * 78.233 + salt * 37.719) * 43758.5453;
+  return value - Math.floor(value);
+}
+
 @Component
 export struct PlayerPage {
   @StorageProp('app_skin') @Watch('onSkinChanged') appSkin: number = 0;
@@ -163,7 +172,7 @@ export struct PlayerPage {
     } else {
       this.wavePhase = this.wavePhase + 0.5;
     }
-    const count = 44;
+    const count = 64;
     const seed = this.songId < 0 ? 7 : this.songId;
     const halfMax = this.waveCanvasHeight / 2 - 16;
     const heights: number[] = [];
@@ -193,52 +202,57 @@ export struct PlayerPage {
     const ctx = this.waveCtx;
     const width = this.waveWidth;
     const canvasHeight = this.waveCanvasHeight;
-    const centerY = canvasHeight / 2;
     ctx.clearRect(0, 0, width, canvasHeight);
 
-    const count = this.waveHeights.length;
-    const barWidth = 4;
-    const gap = 3;
-    const totalWidth = count * barWidth + (count - 1) * gap;
-    const startX = Math.max(8, (width - totalWidth) / 2);
-    const cellHeight = 5;
-    const cellGap = 2;
-    const step = cellHeight + cellGap;
     const palette = MusicSkin.palette(this.appSkin);
-
-    // 中央基准线：用短格子虚线组成，和频谱的格子风格一致
-    ctx.fillStyle = palette.accent;
-    ctx.globalAlpha = 0.35;
-    const dashWidth = 4;
-    const dashGap = 4;
-    for (let x = startX; x < startX + totalWidth; x += dashWidth + dashGap) {
-      const drawWidth = Math.min(dashWidth, startX + totalWidth - x);
-      if (drawWidth > 0) {
-        ctx.fillRect(x, centerY - 0.5, drawWidth, 1);
-      }
-    }
+    const centerX = width / 2;
+    const centerY = canvasHeight / 2;
+    const shortSide = Math.min(width, canvasHeight);
+    // 一整圈音柱：内圈半径 + 向外/向内的扇形片
+    const innerRadius = shortSide * 0.27;
+    const maxBar = shortSide * 0.15;
+    const count = this.waveHeights.length;
+    const halfMax = this.waveCanvasHeight / 2 - 16;
+    const seed = this.songId < 0 ? 7 : this.songId;
+    // 向内/向外两组音柱的起点环分开一段距离，避免内外起点连成"隐形的圆"
+    const ringGap = shortSide * 0.05;
+    // 45° 斜向分界线：线一侧的音柱整体变淡，形成镜面反射般的明暗分割
+    const lineAngle = Math.PI / 4;
+    const maxRadius = shortSide / 2 - 3;
+    const slot = Math.PI * 2 / count;
 
     for (let i = 0; i < count; i++) {
-      const x = startX + i * (barWidth + gap);
-      const halfHeight = this.waveHeights[i];
-      const cells = Math.max(1, Math.floor(halfHeight / step));
-      const actualHeight = cells * cellHeight + (cells - 1) * cellGap;
-
-      // 上半部分：实心格子，靠近顶部的一两格提亮，形成千千静听式的 LED 频谱
-      for (let c = 0; c < cells; c++) {
-        const y = centerY - 3 - actualHeight + c * step;
-        ctx.fillStyle = c >= cells - 2 ? palette.bright : palette.accent;
-        ctx.globalAlpha = 0.95;
-        ctx.fillRect(x, y, barWidth, cellHeight);
+      const norm = Math.max(0, Math.min(1, this.waveHeights[i] / halfMax));
+      // 随机化柱长/扇形角度/起点，同一首歌内保持稳定（不逐帧闪烁）
+      const lengthSeed = waveHash(seed, i, 1);
+      const widthSeed = waveHash(seed, i, 2);
+      const baseSeed = waveHash(seed, i, 3);
+      const barLength = 5 + norm * maxBar * (0.8 + lengthSeed * 0.5);
+      const angle = -Math.PI / 2 + i * slot;
+      // 每根音柱是一块扇形片，张角随机（占相邻槽位的 62%~96%）
+      const wedgeAngle = slot * (0.62 + widthSeed * 0.34);
+      const start = angle - wedgeAngle / 2;
+      const end = angle + wedgeAngle / 2;
+      // 奇偶柱朝向交错：向外扩散的柱从更靠内的环出发，向心收进的柱从更靠外的环出发
+      const inward = i % 2 === 1;
+      const jitter = (baseSeed - 0.5) * maxBar * 0.5;
+      const baseRadius = (inward ? innerRadius + ringGap : innerRadius - ringGap) + jitter;
+      const outwardTip = Math.min(maxRadius, baseRadius + barLength);
+      const inwardTip = Math.max(8, baseRadius - barLength);
+      const tipRadius = inward ? inwardTip : outwardTip;
+      // 高柱用亮色、其余用主色，透明度随高度递增；分界线另一侧整体减淡
+      ctx.fillStyle = norm > 0.62 ? palette.bright : palette.accent;
+      let alpha = 0.35 + norm * 0.6;
+      if (Math.sin(angle - lineAngle) > 0) {
+        alpha = alpha * 0.45;
       }
-
-      // 下半部分：同一形状的镜面虚影，越往下越淡
-      for (let c = 0; c < cells; c++) {
-        const y = centerY + 3 + c * step;
-        ctx.fillStyle = palette.accent;
-        ctx.globalAlpha = Math.max(0.04, 0.22 * (1 - c / cells));
-        ctx.fillRect(x, y, barWidth, cellHeight);
-      }
+      ctx.globalAlpha = alpha;
+      // 环形扇形片：外弧 + 内弧反向闭合后填充
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, tipRadius, start, end);
+      ctx.arc(centerX, centerY, baseRadius, end, start, true);
+      ctx.closePath();
+      ctx.fill();
     }
     ctx.globalAlpha = 1;
   }
