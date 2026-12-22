@@ -13,8 +13,8 @@ const float KIRIN_GAIN[10] = {
     4.0f, 3.0f, 2.0f, 0.5f, -1.0f, 1.0f, 3.0f, 3.0f, 2.0f, 1.0f
 };
 const float BAND_Q = 1.05f;
-const float KIRIN_PRE_GAIN = 0.86f;
-const float SPATIAL_GAIN = 0.88f;
+const float KIRIN_PRE_GAIN = 0.95f;
+const float SPATIAL_GAIN = 1.0f;
 const float SPATIAL_WIDTH = 1.9f;
 const float SPATIAL_REFLECTION = 0.11f;
 const float SPATIAL_CROSSFEED = 0.10f;

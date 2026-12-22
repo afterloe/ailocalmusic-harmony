@@ -1,5 +1,6 @@
 export enum MusicSoundPreset {
   OFF = 0,
+  /** 历史版本遗留的「系统」预设，DSP 中未实现；读取时统一迁移为 OFF */
   SYSTEM = 1,
   KIRIN = 2,
   SPATIAL = 3
@@ -24,8 +25,7 @@ export class MusicSoundEffectUtil {
     return [
       new MusicSoundPresetInfo(MusicSoundPreset.OFF, '关闭', '不使用音效', [0, 0, 0, 0, 0]),
       new MusicSoundPresetInfo(MusicSoundPreset.KIRIN, '人声增强', '人声更清晰，低频更饱满', [0, 0, 0, 0, 0]),
-      new MusicSoundPresetInfo(MusicSoundPreset.SPATIAL, '环绕声场', '拓宽声场，增强空间包围感', [0, 0, 0, 0, 0]),
-      new MusicSoundPresetInfo(MusicSoundPreset.SYSTEM, '系统', '跟随系统音频处理', [0, 0, 0, 0, 0])
+      new MusicSoundPresetInfo(MusicSoundPreset.SPATIAL, '环绕声场', '拓宽声场，增强空间包围感', [0, 0, 0, 0, 0])
     ];
   }
 
@@ -50,7 +50,7 @@ export class MusicSoundEffectUtil {
   }
 
   static normalize(id: number): number {
-    if (id === MusicSoundPreset.SYSTEM || id === MusicSoundPreset.KIRIN || id === MusicSoundPreset.SPATIAL) {
+    if (id === MusicSoundPreset.KIRIN || id === MusicSoundPreset.SPATIAL) {
       return id;
     }
     return MusicSoundPreset.OFF;
