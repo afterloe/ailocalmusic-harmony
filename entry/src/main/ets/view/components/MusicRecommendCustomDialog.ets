@@ -81,6 +81,9 @@ export struct MusicRecommendCustomDialog {
             .onChange((value: string) => {
               this.countText = value;
             })
+            .onSubmit(() => {
+              this.confirm();
+            })
           Text('首')
             .fontSize(12)
             .fontColor($r('app.color.music_text_secondary'))
@@ -95,6 +98,9 @@ export struct MusicRecommendCustomDialog {
           TextInput({ text: this.themeText, placeholder: '留空则综合推荐，如「适合跑步的高燃歌曲」' })
             .onChange((value: string) => {
               this.themeText = value;
+            })
+            .onSubmit(() => {
+              this.confirm();
             })
         }
         .width('100%')

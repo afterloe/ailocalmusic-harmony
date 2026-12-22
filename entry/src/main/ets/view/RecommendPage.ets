@@ -162,10 +162,17 @@ export struct RecommendPage {
       await MusicSettingsStore.setRecommendCount(count);
       await MusicSettingsStore.setRecommendTheme(theme);
       await MusicSettingsStore.setRecommendExcludePlaylists(ids);
-      this.toast('个性化设置已保存');
     } catch (error) {
       this.toast('保存失败');
+      return;
     }
+    if (this.loading) {
+      this.toast('个性化设置已保存，当前推荐生成中');
+      return;
+    }
+    // 个性化确认后直接按新条件生成推荐，不用再手动点一次「生成推荐」
+    this.toast('个性化设置已保存，开始生成推荐');
+    await this.generate();
   }
 
   private customSummary(): string {
