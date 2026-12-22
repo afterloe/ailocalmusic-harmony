@@ -8,7 +8,7 @@
 #include "native_player.h"
 
 namespace {
-/** 支持�?备两路播放管线：主路播放中提前预加载下一首，切歌时交叉淡化实现无缝衔�?*/
+/** 支持�?备两路播放管线：主路播放中提前预加载下一首，切歌时交叉淡化实现无缝衔�?*/
 constexpr int MAX_PLAYERS = 2;
 std::array<std::unique_ptr<NativePlayer>, MAX_PLAYERS> g_players;
 napi_threadsafe_function g_eventFunction = nullptr;
@@ -289,6 +289,41 @@ napi_value GetDuration(napi_env env, napi_callback_info info) {
     return output;
 }
 
+napi_value GetBufferLevel(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    NativePlayer *player = EnsurePlayer(ReadHandle(env, argc, args));
+    napi_value output;
+    napi_create_double(env,
+                       player == nullptr ? 0.0 : static_cast<double>(player->GetBufferLevel()),
+                       &output);
+    return output;
+}
+
+napi_value GetUnderrunCount(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    NativePlayer *player = EnsurePlayer(ReadHandle(env, argc, args));
+    napi_value output;
+    napi_create_double(env,
+                       player == nullptr ? 0.0 : static_cast<double>(player->GetUnderrunCount()),
+                       &output);
+    return output;
+}
+
+napi_value CheckCompleted(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    NativePlayer *player = EnsurePlayer(ReadHandle(env, argc, args));
+    napi_value output;
+    // 读取并清除「已完成」挂起标志：仅由 JS 侧轮询消费，避免音频线程做跨线程事件分发
+    napi_get_boolean(env, player != nullptr && player->ConsumeCompletedPending(), &output);
+    return output;
+}
+
 napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor properties[] = {
         {"create", nullptr, Create, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -306,6 +341,11 @@ napi_value Init(napi_env env, napi_value exports) {
         {"setEffect", nullptr, SetEffect, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getPosition", nullptr, GetPosition, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getDuration", nullptr, GetDuration, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getBufferLevel", nullptr, GetBufferLevel, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getUnderrunCount", nullptr, GetUnderrunCount, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"checkCompleted", nullptr, CheckCompleted, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
     };
     napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
     return exports;

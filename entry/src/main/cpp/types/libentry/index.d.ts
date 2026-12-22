@@ -14,6 +14,12 @@ declare const nativePlayer: {
   setEffect(handle: number, mode: number): void;
   getPosition(handle: number): number;
   getDuration(handle: number): number;
+  /** 调试：当前环形缓冲水位（样本数），用于验证欠载/供数稳定性 */
+  getBufferLevel(handle: number): number;
+  /** 调试：累计欠载次数，用于验证起播预填充/缓冲是否足够 */
+  getUnderrunCount(handle: number): number;
+  /** 读取并清除「播放完成」挂起标志；播放进度轮询用于检测自然播完 */
+  checkCompleted(handle: number): boolean;
 };
 
 export default nativePlayer;

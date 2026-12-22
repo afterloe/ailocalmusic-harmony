@@ -21,12 +21,28 @@
 namespace {
 const int64_t DEMUX_BUFFER_SIZE = 2 * 1024 * 1024;
 const int64_t RING_SECONDS = 4;
-const int64_t TIME_EMIT_INTERVAL_MS = 300;
+// 渲染器每次写回调的帧时长（毫秒）：提升对系统调度抖动/蓝牙链路的抗欠载能力，集中常量便于调优
+const int32_t RENDERER_FRAME_MS = 20;
+// 起播预填充时长（毫秒）：首次起播及复用渲染器切歌前，先填到约该水量再 Start，避免起播即欠载
+const int32_t PREFILL_MS = 1000;
+// Seek 后预填充时长（毫秒）：兼顾抗欠载与拖动响应，取较小值
+const int32_t SEEK_PREFILL_MS = 250;
+// 预填充等待上限（毫秒）：超时则带现有水量起播，避免异常情况下卡死主线程
+const int32_t PREFILL_WAIT_TIMEOUT_MS = 1500;
+// 生产端环满等待的轮询步长（毫秒）：消费端不主动通知，生产端定时重试，避免音频线程做唤醒调用
+const int32_t PRODUCER_WAIT_STEP_MS = 5;
 
 int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+
+#if NP_DEBUG_METRICS
+int64_t NowUs() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+#endif
 }
 
 NativePlayer::NativePlayer() {
@@ -56,7 +72,8 @@ void NativePlayer::Emit(int event, int64_t value) {
 }
 
 int NativePlayer::SetSource(int32_t fd, int64_t offset, int64_t size) {
-    DestroyPipeline();
+    // 换源只销毁解码管线（source/demuxer/codec），保留渲染器复用，避免主路播放期间销毁第二路渲染器扰动输出
+    DestroyPipeline(false);
     fd_ = fd;
     sourceOffset_ = offset;
     sourceSize_ = size;
@@ -72,6 +89,7 @@ int NativePlayer::SetSource(int32_t fd, int64_t offset, int64_t size) {
     eosDemux_.store(false);
     eosDecode_.store(false);
     completed_.store(false);
+    completedPending_.store(false);
     baseMs_.store(0);
     consumedFrames_.store(0);
     return 0;
@@ -92,9 +110,11 @@ int NativePlayer::Prepare(bool autoPlay) {
     eosDemux_.store(false);
     eosDecode_.store(false);
     completed_.store(false);
+    completedPending_.store(false);
     baseMs_.store(0);
     consumedFrames_.store(0);
     durationMs_ = 0;
+    underrunCount_.store(0);
 
     source_ = OH_AVSource_CreateWithFD(fd_, sourceOffset_, sourceSize_);
     if (source_ == nullptr) {
@@ -208,12 +228,16 @@ int NativePlayer::Prepare(bool autoPlay) {
 
     ringCapacity_ = static_cast<size_t>(sampleRate_ * 2 * RING_SECONDS);
     {
+        // 换源/flush 时消费端（音频线程）处于暂停态，这里在 ringMutex_ 下重置索引与内容安全
         std::lock_guard<std::mutex> lock(ringMutex_);
         ringBuffer_.assign(ringCapacity_, 0);
-        ringHead_ = 0;
-        ringTail_ = 0;
-        ringCount_ = 0;
+        ringHead_.store(0, std::memory_order_relaxed);
+        ringTail_.store(0, std::memory_order_relaxed);
     }
+    // 预填充目标：约 PREFILL_MS 的帧数，但不超过缓冲容量的一半（容量以样本计，故 /2）
+    size_t targetFrames = static_cast<size_t>(static_cast<int64_t>(sampleRate_) * PREFILL_MS / 1000);
+    size_t maxFrames = ringCapacity_ / 2;
+    prefillFrames_ = targetFrames < maxFrames ? targetFrames : maxFrames;
     dsp_.Configure(sampleRate_);
     dsp_.SetMode(effectMode_.load());
 
@@ -251,6 +275,14 @@ int NativePlayer::CreateRenderer() {
     OH_AudioStreamBuilder_SetSampleFormat(builder, AUDIOSTREAM_SAMPLE_S16LE);
     OH_AudioStreamBuilder_SetEncodingType(builder, AUDIOSTREAM_ENCODING_TYPE_RAW);
     OH_AudioStreamBuilder_SetRendererInfo(builder, AUDIOSTREAM_USAGE_MUSIC);
+    // 显式设置每次写回调的帧数（约 RENDERER_FRAME_MS 毫秒）：减少回调频次、增大单次供数量，
+    // 提升对系统调度抖动的抗欠载能力（本 SDK 仅提供 SetFrameSizeInCallback，需小于内部缓冲一半）
+    {
+        int32_t frameSize = sampleRate_ * RENDERER_FRAME_MS / 1000;
+        if (frameSize > 0) {
+            OH_AudioStreamBuilder_SetFrameSizeInCallback(builder, frameSize);
+        }
+    }
     OH_AudioStreamBuilder_SetRendererWriteDataCallback(builder, OnWriteData, this);
     // 音频焦点被其他应用（广告/短视频/来电等）抢占或归还时回调，事件转交 JS 层做暂停/自动续播
     OH_AudioStreamBuilder_SetRendererInterruptCallback(builder, OnInterrupt, this);
@@ -297,6 +329,10 @@ int NativePlayer::Play() {
     if (!prepared_.load() || renderer_ == nullptr) {
         return -1;
     }
+    // 起播/复用切歌前先预填充到目标水量，避免起播即欠载；已在播放的重复 Play 不再等待
+    if (!playing_.load()) {
+        WaitForPrefill(prefillFrames_);
+    }
     if (OH_AudioRenderer_Start(renderer_) != 0) {
         return -1;
     }
@@ -326,18 +362,25 @@ int NativePlayer::Seek(int64_t ms) {
     }
     flushEpoch_.fetch_add(1);
     {
-        std::lock_guard<std::mutex> ringLock(ringMutex_);
-        ringHead_ = 0;
-        ringTail_ = 0;
-        ringCount_ = 0;
+        // 渲染器已暂停但可能有在途写回调；短暂等待其在途回调退出，避免与无锁消费端并发改写索引
+        std::unique_lock<std::mutex> cbLock(callbackMutexForCount_);
+        callbackCondition_.wait_for(cbLock, std::chrono::milliseconds(100), [this]() {
+            return callbackCount_.load() == 0;
+        });
     }
-    ringCondition_.notify_all();
+    {
+        // seek 时渲染器已暂停，消费端不在运行；在 ringMutex_ 下重置索引并丢弃旧数据
+        std::lock_guard<std::mutex> ringLock(ringMutex_);
+        ringHead_.store(0, std::memory_order_relaxed);
+        ringTail_.store(0, std::memory_order_relaxed);
+    }
     int seekResult = 0;
     {
         std::lock_guard<std::mutex> demuxLock(demuxMutex_);
         eosDemux_.store(false);
         eosDecode_.store(false);
         completed_.store(false);
+        completedPending_.store(false);
         baseMs_.store(ms);
         consumedFrames_.store(0);
         seekResult = OH_AVDemuxer_SeekToTime(demuxer_, ms, SEEK_MODE_CLOSEST_SYNC);
@@ -349,6 +392,13 @@ int NativePlayer::Seek(int64_t ms) {
                  static_cast<long long>(ms), seekResult, flushResult, startResult);
     dsp_.Reset();
     if (renderer_ != nullptr && wasPlaying) {
+        // 重置后缓冲为空：先做一次小幅预填充再 Start，避免 seek 后立即欠载/爆音
+        size_t seekPrefill = static_cast<size_t>(
+            static_cast<int64_t>(sampleRate_) * SEEK_PREFILL_MS / 1000);
+        if (seekPrefill > prefillFrames_) {
+            seekPrefill = prefillFrames_;
+        }
+        WaitForPrefill(seekPrefill);
         OH_AudioRenderer_Start(renderer_);
     }
     Emit(EVENT_TIME, ms);
@@ -358,14 +408,21 @@ int NativePlayer::Seek(int64_t ms) {
 int NativePlayer::Stop() {
     Pause();
     {
+        // 等待在途写回调退出后再重置无锁消费端索引
+        std::unique_lock<std::mutex> cbLock(callbackMutexForCount_);
+        callbackCondition_.wait_for(cbLock, std::chrono::milliseconds(100), [this]() {
+            return callbackCount_.load() == 0;
+        });
+    }
+    {
         std::lock_guard<std::mutex> lock(ringMutex_);
-        ringHead_ = 0;
-        ringTail_ = 0;
-        ringCount_ = 0;
+        ringHead_.store(0, std::memory_order_relaxed);
+        ringTail_.store(0, std::memory_order_relaxed);
     }
     baseMs_.store(0);
     consumedFrames_.store(0);
     completed_.store(false);
+    completedPending_.store(false);
     eosDemux_.store(false);
     eosDecode_.store(false);
     dsp_.Reset();
@@ -398,6 +455,7 @@ void NativePlayer::DestroyPipeline(bool releaseRenderer) {
     prepared_.store(false);
     playing_.store(false);
     completed_.store(false);
+    completedPending_.store(false);
     if (renderer_ != nullptr) {
         OH_AudioRenderer_Pause(renderer_);
         if (releaseRenderer) {
@@ -511,6 +569,43 @@ int64_t NativePlayer::GetPosition() {
 
 int64_t NativePlayer::GetDuration() {
     return durationMs_;
+}
+
+size_t NativePlayer::GetBufferLevel() {
+    const size_t capacity = ringCapacity_;
+    if (capacity == 0) {
+        return 0;
+    }
+    const size_t head = ringHead_.load(std::memory_order_acquire);
+    const size_t tail = ringTail_.load(std::memory_order_acquire);
+    return (tail + capacity - head) % capacity;
+}
+
+uint64_t NativePlayer::GetUnderrunCount() {
+    return underrunCount_.load(std::memory_order_relaxed);
+}
+
+bool NativePlayer::ConsumeCompletedPending() {
+    return completedPending_.exchange(false, std::memory_order_acq_rel);
+}
+
+void NativePlayer::WaitForPrefill(size_t targetFrames) {
+    const size_t capacity = ringCapacity_;
+    if (targetFrames == 0 || capacity == 0) {
+        return;
+    }
+    const size_t needSamples = targetFrames * 2;
+    std::unique_lock<std::mutex> lock(ringMutex_);
+    ringCondition_.wait_for(lock, std::chrono::milliseconds(PREFILL_WAIT_TIMEOUT_MS),
+                            [this, needSamples, capacity]() {
+        if (!pipelineActive_.load() || eosDecode_.load()) {
+            return true;
+        }
+        const size_t head = ringHead_.load(std::memory_order_acquire);
+        const size_t tail = ringTail_.load(std::memory_order_acquire);
+        const size_t avail = (tail + capacity - head) % capacity;
+        return avail >= needSamples;
+    });
 }
 
 void NativePlayer::OnCodecError(OH_AVCodec *codec, int32_t errorCode, void *userData) {
@@ -648,7 +743,7 @@ void NativePlayer::HandleOutputBuffer(uint32_t index, OH_AVBuffer *buffer) {
 }
 
 void NativePlayer::PushToRing(const uint8_t *data, int32_t size, int64_t epoch) {
-    if (data == nullptr || size <= 0) {
+    if (data == nullptr || size <= 0 || ringCapacity_ == 0) {
         return;
     }
     int32_t channels = channelCount_ > 0 ? channelCount_ : 2;
@@ -670,7 +765,12 @@ void NativePlayer::PushToRing(const uint8_t *data, int32_t size, int64_t epoch) 
     if (frames <= 0) {
         return;
     }
-    std::vector<int16_t> pcm(static_cast<size_t>(frames) * 2);
+    // 复用暂存缓冲，避免生产线程频繁堆分配
+    const size_t sampleCount = static_cast<size_t>(frames) * 2;
+    if (pushScratch_.size() < sampleCount) {
+        pushScratch_.resize(sampleCount);
+    }
+    int16_t *pcm = pushScratch_.data();
     for (int32_t frame = 0; frame < frames; frame++) {
         float left = 0.0f;
         float right = 0.0f;
@@ -724,34 +824,44 @@ void NativePlayer::PushToRing(const uint8_t *data, int32_t size, int64_t epoch) 
         pcm[static_cast<size_t>(frame) * 2 + 1] = static_cast<int16_t>(rightInt);
     }
 
+    // 无锁 SPSC 生产端：仅生产者写 ringTail_，release 语义发布；环满时仅生产线程轮询等待。
+    // 与 flush（seek/换源）通过 ringMutex_ + flushEpoch_ 协调，但消费端（音频线程）绝不参与加锁。
     std::unique_lock<std::mutex> lock(ringMutex_);
-    size_t remaining = pcm.size();
+    const size_t capacity = ringCapacity_;
+    size_t remaining = sampleCount;
     size_t offset = 0;
     while (remaining > 0) {
-        ringCondition_.wait(lock, [this, epoch]() {
-            return !pipelineActive_.load() || epoch != flushEpoch_.load() ||
-                   ringCount_ < ringCapacity_;
-        });
         if (!pipelineActive_.load() || epoch != flushEpoch_.load()) {
             return;
         }
-        const size_t space = ringCapacity_ - ringCount_;
+        const size_t head = ringHead_.load(std::memory_order_acquire);
+        const size_t tail = ringTail_.load(std::memory_order_relaxed); // 仅生产者写，读自身值
+        const size_t used = (tail + capacity - head) % capacity;
+        // 预留一个空槽，避免 head==tail 时无法区分“满/空”
+        const size_t space = capacity - used - 1;
         if (space == 0) {
+            // 环满：定时重试，始终对 flush/下电保持响应；消费端不 notify，避免音频线程做唤醒调用
+            ringCondition_.wait_for(lock, std::chrono::milliseconds(PRODUCER_WAIT_STEP_MS),
+                                    [this, epoch]() {
+                return !pipelineActive_.load() || epoch != flushEpoch_.load();
+            });
             continue;
         }
-        const size_t chunk = std::min(remaining, space);
-        const size_t tailSpace = ringCapacity_ - ringTail_;
-        const size_t first = std::min(chunk, tailSpace);
-        std::memcpy(ringBuffer_.data() + ringTail_, pcm.data() + offset, first * sizeof(int16_t));
+        const size_t chunk = remaining < space ? remaining : space;
+        const size_t tailSpace = capacity - tail;
+        const size_t first = chunk < tailSpace ? chunk : tailSpace;
+        std::memcpy(ringBuffer_.data() + tail, pcm + offset, first * sizeof(int16_t));
         if (chunk > first) {
-            std::memcpy(ringBuffer_.data(), pcm.data() + offset + first,
+            std::memcpy(ringBuffer_.data(), pcm + offset + first,
                         (chunk - first) * sizeof(int16_t));
         }
-        ringTail_ = (ringTail_ + chunk) % ringCapacity_;
-        ringCount_ += chunk;
+        const size_t newTail = (tail + chunk) % capacity;
+        ringTail_.store(newTail, std::memory_order_release);
         offset += chunk;
         remaining -= chunk;
     }
+    // 通知等待预填充的主线程（起播/seek 路径）；由生产线程发出，不在音频线程通知
+    ringCondition_.notify_all();
 }
 
 OH_AudioData_Callback_Result NativePlayer::OnWriteData(
@@ -771,32 +881,45 @@ OH_AudioData_Callback_Result NativePlayer::HandleWriteData(void *audioData, int3
     if (audioData == nullptr || audioDataSize <= 0) {
         return AUDIO_DATA_CALLBACK_RESULT_INVALID;
     }
+#if NP_DEBUG_METRICS
+    const int64_t callbackStartUs = NowUs();
+#endif
     const int frames = audioDataSize / 4;
     const size_t neededSamples = static_cast<size_t>(frames) * 2;
     int16_t *output = static_cast<int16_t *>(audioData);
+
+    // 无锁 SPSC 消费端：仅消费者写 ringHead_，acquire 读 ringTail_，绝不加锁、绝不分配内存
+    const size_t capacity = ringCapacity_;
     size_t copied = 0;
-    bool ringEmpty = false;
-    {
-        std::lock_guard<std::mutex> lock(ringMutex_);
-        copied = std::min(ringCount_, neededSamples);
-        size_t first = std::min(copied, ringCapacity_ - ringHead_);
-        if (first > 0) {
-            std::memcpy(output, ringBuffer_.data() + ringHead_, first * sizeof(int16_t));
+    size_t remainingSamples = 0;
+    if (capacity > 0) {
+        size_t head = ringHead_.load(std::memory_order_relaxed); // 仅消费端写，读自身值
+        const size_t tail = ringTail_.load(std::memory_order_acquire); // 获取生产端已发布数据
+        const size_t avail = (tail + capacity - head) % capacity;
+        copied = avail < neededSamples ? avail : neededSamples;
+        if (copied > 0) {
+            const size_t headSpace = capacity - head;
+            const size_t first = copied < headSpace ? copied : headSpace;
+            std::memcpy(output, ringBuffer_.data() + head, first * sizeof(int16_t));
+            if (copied > first) {
+                std::memcpy(output + first, ringBuffer_.data(),
+                            (copied - first) * sizeof(int16_t));
+            }
+            head = (head + copied) % capacity;
+            ringHead_.store(head, std::memory_order_release); // 释放已消费空间
         }
-        if (copied > first) {
-            std::memcpy(output + first, ringBuffer_.data(), (copied - first) * sizeof(int16_t));
-        }
-        ringHead_ = (ringHead_ + copied) % ringCapacity_;
-        ringCount_ -= copied;
-        ringEmpty = ringCount_ == 0;
+        remainingSamples = avail - copied;
     }
-    ringCondition_.notify_one();
+    const bool ringEmpty = remainingSamples == 0;
     if (copied < neededSamples) {
+        // 欠载：先拷贝已有样本，其余补静音（不阻塞、不崩溃），并累加欠载计数供调优
         std::memset(output + copied, 0, (neededSamples - copied) * sizeof(int16_t));
+        underrunCount_.fetch_add(1, std::memory_order_relaxed);
     }
     if (copied > 0) {
-        consumedFrames_.fetch_add(static_cast<int64_t>(copied / 2));
+        consumedFrames_.fetch_add(static_cast<int64_t>(copied / 2), std::memory_order_relaxed);
     }
+    lastBufferLevel_.store(remainingSamples, std::memory_order_relaxed);
     dsp_.SetMode(effectMode_.load());
     dsp_.Process(output, frames);
 
@@ -815,14 +938,24 @@ OH_AudioData_Callback_Result NativePlayer::HandleWriteData(void *audioData, int3
         }
     }
 
-    if (now - lastTimeEmit_ >= TIME_EMIT_INTERVAL_MS) {
-        lastTimeEmit_ = now;
-        Emit(EVENT_TIME, GetPosition());
-    }
+    // 完成判定：音频线程只置原子标志，不做任何跨线程事件分发或堆分配；由 JS 侧低频拉取上报
+    // 例外（刻意）：自然播完时在此处一次性 Emit(EVENT_COMPLETED)（每首最多一次，命中的是 ring 已排空的静音尾），
+    // 让后台（JS 定时器被节流时）也能及时自动切歌；其他任何音频线程位置不得新增 Emit，也不引入周期性 EVENT_TIME。
     if (eosDecode_.load() && ringEmpty && !completed_.exchange(true)) {
-        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
-                     "play completed pos=%{public}lld", static_cast<long long>(GetPosition()));
+        completedPending_.store(true, std::memory_order_release);
         Emit(EVENT_COMPLETED, 0);
     }
+
+#if NP_DEBUG_METRICS
+    lastCallbackCostUs_.store(NowUs() - callbackStartUs, std::memory_order_relaxed);
+    if (underrunCount_.load(std::memory_order_relaxed) > 0 &&
+        (underrunCount_.load(std::memory_order_relaxed) % 50) == 0) {
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "metrics underrun=%{public}llu level=%{public}zu costUs=%{public}lld",
+                     static_cast<unsigned long long>(underrunCount_.load(std::memory_order_relaxed)),
+                     lastBufferLevel_.load(std::memory_order_relaxed),
+                     static_cast<long long>(lastCallbackCostUs_.load(std::memory_order_relaxed)));
+    }
+#endif
     return AUDIO_DATA_CALLBACK_RESULT_VALID;
 }

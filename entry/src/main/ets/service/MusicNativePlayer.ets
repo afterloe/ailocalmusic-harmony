@@ -85,4 +85,19 @@ export class MusicNativePlayer {
   getDuration(): number {
     return nativePlayer.getDuration(this.handle);
   }
+
+  /** 调试：当前环形缓冲水位（样本数） */
+  getBufferLevel(): number {
+    return nativePlayer.getBufferLevel(this.handle);
+  }
+
+  /** 调试：累计欠载次数 */
+  getUnderrunCount(): number {
+    return nativePlayer.getUnderrunCount(this.handle);
+  }
+
+  /** 读取并清除「播放完成」挂起标志（用于进度轮询检测自然播完） */
+  checkCompleted(): boolean {
+    return nativePlayer.checkCompleted(this.handle);
+  }
 }

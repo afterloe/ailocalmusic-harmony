@@ -24,6 +24,8 @@ const INTERRUPT_HINT_DUCK: number = 4;
 const INTERRUPT_HINT_UNDUCK: number = 5;
 const INTERRUPT_HINT_MUTE: number = 6;
 const INTERRUPT_HINT_UNMUTE: number = 7;
+/** 焦点归还后允许自动续播的最长中断时长：超过则保持暂停，避免长时间中断后突然出声打扰用户 */
+const INTERRUPT_RESUME_MAX_MS: number = 60000;
 /** 输出设备变化原因（OH_AudioStream_DeviceChangeReason） */
 const DEVICE_REASON_OLD_UNAVAILABLE: number = 2;
 const DEVICE_REASON_OVERRIDE: number = 3;
@@ -46,6 +48,10 @@ export class MusicPlayerService {
   private preloadReady: boolean = false;
   private preloadTimer: number = -1;
   private crossfadeTimer: number = -1;
+  /** 播放进度轮询定时器：替代音频线程 EVENT_TIME，100ms tick 拉取 getPosition()，进度 UI 约 400ms 写入节流 */
+  private positionTimer: number = -1;
+  /** 上次写入 AppStorage 进度的时间戳（进度 UI 节流） */
+  private lastProgressWrite: number = 0;
   private crossfading: boolean = false;
   private session: avSession.AVSession | undefined = undefined;
   private context: common.UIAbilityContext | undefined = undefined;
@@ -61,6 +67,8 @@ export class MusicPlayerService {
   private systemInterrupted: boolean = false;
   /** 用户最近一次操作是主动暂停：中断结束时不再自动续播 */
   private userPaused: boolean = false;
+  /** 系统中断开始的时间戳（0 表示当前无进行中的中断），用于限制焦点归还后的自动续播时长 */
+  private interruptStartedAt: number = 0;
   private effectEnabled: boolean = true;
   private queueSource: string = '本地歌曲';
   private artworkUri: string = '';
@@ -160,6 +168,63 @@ export class MusicPlayerService {
     }
   }
 
+  /** 启动进度轮询（播放中） */
+  private startPositionTimer(): void {
+    if (this.positionTimer !== -1) {
+      return;
+    }
+    // 100ms 低调轮询：进度 UI 约 400ms 刷新一次（内部节流），完成检测约 ≤100ms 延迟，
+    // 兼顾流畅的进度显示与自然播完的快速衔接（避免尾音后明显静默间隙）
+    this.positionTimer = setInterval(() => {
+      this.pollProgress();
+    }, 100);
+  }
+
+  /** 停止进度轮询（暂停/停止/切歌/完成时清除，避免定时器泄漏） */
+  private stopPositionTimer(): void {
+    if (this.positionTimer !== -1) {
+      clearInterval(this.positionTimer);
+      this.positionTimer = -1;
+    }
+  }
+
+  /**
+   * 低频拉取进度并检测自然播完：
+   * 进度来源由音频线程 EVENT_TIME 改为主线程 getPosition()（只读原子），
+   * 完成检测改为 checkCompleted() 拉取音频线程置位的原子标志，彻底解耦音频渲染与 JS 回调。
+   */
+  private pollProgress(): void {
+    if (!this.isPlaying()) {
+      this.stopPositionTimer();
+      return;
+    }
+    const player = this.player();
+    const now = Date.now();
+    // 进度 UI 约 400ms 刷新一次，避免高频写 AppStorage 触发过多界面刷新
+    if (now - this.lastProgressWrite >= 400) {
+      this.lastProgressWrite = now;
+      AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_POSITION, player.getPosition());
+    }
+    // 完成检测走原子标志拉取，延迟约一个 100ms 轮询周期；后台 JS 定时器被节流时由原生一次性 EVENT_COMPLETED 兜底
+    if (player.checkCompleted()) {
+      this.stopPositionTimer();
+      this.handleCompletion();
+    }
+  }
+
+  private handleCompletion(): void {
+    const now = Date.now();
+    if (now - this.lastCompletedAt < 500) {
+      MusicLogger.warn(PLAYER_TAG, 'duplicate completion ignored');
+      return;
+    }
+    this.lastCompletedAt = now;
+    this.fadeValue = 0;
+    this.player().setVolume(0);
+    this.syncCard(false);
+    this.onCompleted();
+  }
+
   /** 预判“下一首”（与 next() 的推进规则一致；随机模式下一轮顺序会重建，无法预知的场景不预加载） */
   private computePreloadNextIndex(): number {
     if (this.queue.length <= 1) {
@@ -195,7 +260,9 @@ export class MusicPlayerService {
     this.preloadReady = false;
     this.preloadQueueIndex = -1;
     this.preloadSongId = -1;
-    standby.release();
+    // 先销毁备路解码管线并释放旧文件句柄引用（setSource(-1) 只销毁管线、保留渲染器复用），
+    // 不再调用 release() 销毁第二路渲染器，避免主路播放期间销毁渲染器扰动输出（蓝牙更敏感）
+    standby.setSource(-1, 0);
     this.closeSlotFile(slot);
     try {
       const file = fs.openSync(song.uri, fs.OpenMode.READ_ONLY);
@@ -273,15 +340,16 @@ export class MusicPlayerService {
     oldPlayer.cancelFade();
     oldPlayer.startFade(0.0, CROSSFADE_MS);
     this.cancelCrossfadeTimer();
-    this.crossfadeTimer = setTimeout(() => {
-      this.crossfadeTimer = -1;
-      this.crossfading = false;
-      oldPlayer.pause();
-      oldPlayer.release();
-      this.closeSlotFile(oldIndex);
-      // 旧管线退役后再为新的下一首预加载
-      this.schedulePreload();
-    }, CROSSFADE_MS + 60);
+      this.crossfadeTimer = setTimeout(() => {
+        this.crossfadeTimer = -1;
+        this.crossfading = false;
+        oldPlayer.pause();
+        // 旧管线退役：只销毁解码管线并保留渲染器复用，先释放旧 fd 引用再关闭文件句柄
+        oldPlayer.setSource(-1, 0);
+        this.closeSlotFile(oldIndex);
+        // 旧管线退役后再为新的下一首预加载
+        this.schedulePreload();
+      }, CROSSFADE_MS + 60);
     this.persistQueue();
   }
 
@@ -308,6 +376,8 @@ export class MusicPlayerService {
       this.fadeTo(1.0, 180);
       this.syncSessionAfterStateChange();
       this.startBackground();
+      // 播放中开启进度轮询（替代音频线程 EVENT_TIME）
+      this.startPositionTimer();
       // 只在真正发出声音时记账；prepareSeq 相同的暂停/恢复不重复计入历史
       if (this.lastRecordedSeq !== this.prepareSeq) {
         this.lastRecordedSeq = this.prepareSeq;
@@ -320,19 +390,13 @@ export class MusicPlayerService {
       this.schedulePreload();
     } else if (event === MusicNativeEvent.PAUSED) {
       AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_IS_PLAYING, false);
+      this.stopPositionTimer();
       this.syncCard(false);
       this.syncSessionAfterStateChange();
     } else if (event === MusicNativeEvent.COMPLETED) {
-      const now = Date.now();
-      if (now - this.lastCompletedAt < 500) {
-        MusicLogger.warn(PLAYER_TAG, 'duplicate completion ignored');
-        return;
-      }
-      this.lastCompletedAt = now;
-      this.fadeValue = 0;
-      this.player().setVolume(0);
-      this.syncCard(false);
-      this.onCompleted();
+      // 兼容路径：正常情况下 COMPLETED 改由进度轮询 checkCompleted() 检测，此处保留兜底
+      this.stopPositionTimer();
+      this.handleCompletion();
     } else if (event === MusicNativeEvent.ERROR) {
       AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_IS_PLAYING, false);
       MusicLogger.error(PLAYER_TAG, 'native player error: ' + value);
@@ -370,7 +434,8 @@ export class MusicPlayerService {
 
   /**
    * 处理音频焦点中断（其他应用广告/短视频/来电等抢占焦点）：
-   * 被抢占时暂停并标记「系统中断」；中断结束（RESUME/UNMUTE）且用户没手动暂停时自动续播，
+   * 被抢占时暂停并标记「系统中断」；中断结束（RESUME/UNMUTE）且用户没手动暂停、且中断时长不超过
+   * INTERRUPT_RESUME_MAX_MS 时才自动续播（长时间中断后保持暂停，避免突然出声），
    * 对齐系统音乐应用的播控体验。DUCK/UNDUCK 只做音量压低与恢复。
    */
   private handleInterrupt(value: number): void {
@@ -378,6 +443,7 @@ export class MusicPlayerService {
     if (hint === INTERRUPT_HINT_PAUSE || hint === INTERRUPT_HINT_STOP || hint === INTERRUPT_HINT_MUTE) {
       if (this.isPlaying()) {
         this.systemInterrupted = true;
+        this.interruptStartedAt = Date.now();
         // 走淡出再暂停，避免被打断时出现爆音；不置 userPaused，便于之后自动续播
         this.fadeTo(0.0, 200, () => {
           this.player().pause();
@@ -399,10 +465,17 @@ export class MusicPlayerService {
     if (hint === INTERRUPT_HINT_RESUME || hint === INTERRUPT_HINT_UNMUTE) {
       const wasInterrupted = this.systemInterrupted;
       this.systemInterrupted = false;
-      if (wasInterrupted && !this.userPaused && !this.isPlaying()) {
-        MusicLogger.info(PLAYER_TAG, 'audio focus returned, auto resume');
+      const elapsed = Date.now() - this.interruptStartedAt;
+      if (wasInterrupted && !this.userPaused && !this.isPlaying() && this.interruptStartedAt > 0 &&
+        elapsed <= INTERRUPT_RESUME_MAX_MS) {
+        MusicLogger.info(PLAYER_TAG, 'audio focus returned, auto resume elapsed=' + elapsed);
         this.play();
+      } else if (wasInterrupted && !this.userPaused && !this.isPlaying()) {
+        // 中断时间过长（或时间戳异常）：保持暂停，交由用户手动续播，避免长时间中断后突然出声
+        MusicLogger.info(PLAYER_TAG, 'audio focus returned, keep paused elapsed=' + elapsed +
+          ' (exceeds ' + INTERRUPT_RESUME_MAX_MS + 'ms)');
       }
+      this.interruptStartedAt = 0;
     }
   }
 
@@ -1140,6 +1213,7 @@ export class MusicPlayerService {
     this.sessionPreparing = false;
     this.cancelPreloadTimer();
     this.cancelCrossfadeTimer();
+    this.stopPositionTimer();
     this.crossfading = false;
     this.preloadReady = false;
     this.preloadQueueIndex = -1;
