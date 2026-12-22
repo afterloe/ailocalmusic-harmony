@@ -175,6 +175,20 @@ export struct RecommendPage {
     await this.generate();
   }
 
+  /** 清空个性化选项并持久化：数量恢复默认 30、无主题、不排除歌单 → 下一次为综合推荐 */
+  private async resetPersonalization(): Promise<void> {
+    this.recommendCount = 30;
+    this.recommendTheme = '';
+    this.excludePlaylistIds = [];
+    try {
+      await MusicSettingsStore.setRecommendCount(30);
+      await MusicSettingsStore.setRecommendTheme('');
+      await MusicSettingsStore.setRecommendExcludePlaylists([]);
+    } catch (error) {
+      MusicLogger.warn('RecommendPage', 'reset personalization failed');
+    }
+  }
+
   private customSummary(): string {
     let text = '数量 ' + this.recommendCount +
       (this.recommendTheme.length > 0 ? (' · 主题：' + this.recommendTheme) : ' · 无主题');
@@ -353,6 +367,11 @@ export struct RecommendPage {
       }
       // 正文推荐语逐字打出，增加生成后的交互感
       this.startSummaryTyping(this.result.summary);
+      // 个性化推荐完成后清空个性化选项，下一次回到综合推荐（数量恢复默认、无主题、不排除歌单）
+      if (this.recommendTheme.length > 0 || this.excludePlaylistIds.length > 0 ||
+        this.recommendCount !== 30) {
+        await this.resetPersonalization();
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : '推荐生成失败';
       this.errorText = message;
