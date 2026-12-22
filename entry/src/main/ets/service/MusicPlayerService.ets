@@ -68,7 +68,6 @@ export class MusicPlayerService {
   private soundBands: number[] = [0, 0, 0, 0, 0];
   private bgRunning: boolean = false;
   private lastPosUpdate: number = 0;
-  private lastSessionUpdate: number = 0;
   private fadeTimer: number = -1;
   private fadeValue: number = 1.0;
   private prepareSeq: number = 0;
@@ -251,6 +250,8 @@ export class MusicPlayerService {
         this.shuffleCursor = position;
       }
     }
+    // 新歌还在交叉淡化/起播阶段：会话先上报 PREPARE，起播（PLAYING）后再切回真实状态
+    this.sessionPreparing = true;
     this.publishSong(song);
     this.bumpQueueVersion();
     MusicLogger.info(PLAYER_TAG, 'crossfade to index=' + index + ' songId=' + song.id +
@@ -303,11 +304,9 @@ export class MusicPlayerService {
     } else if (event === MusicNativeEvent.PLAYING) {
       AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_IS_PLAYING, true);
       this.syncCard(true);
-      // 起播淡入：交叉淡化时由淡化曲线接管，普通起播 180ms 即可
-      if (!this.crossfading) {
-        this.fadeTo(1.0, 180);
-      }
-      this.updateSessionState(true);
+      // 起播淡入：任何时候都保证音量回到 1.0，避免快速连切时卡在低音量
+      this.fadeTo(1.0, 180);
+      this.syncSessionAfterStateChange();
       this.startBackground();
       // 只在真正发出声音时记账；prepareSeq 相同的暂停/恢复不重复计入历史
       if (this.lastRecordedSeq !== this.prepareSeq) {
@@ -318,13 +317,11 @@ export class MusicPlayerService {
         }
       }
       // 起播稳定后为下一首预加载（双管线），切歌时即可交叉淡化
-      if (!this.crossfading) {
-        this.schedulePreload();
-      }
+      this.schedulePreload();
     } else if (event === MusicNativeEvent.PAUSED) {
       AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_IS_PLAYING, false);
       this.syncCard(false);
-      this.updateSessionState(false);
+      this.syncSessionAfterStateChange();
     } else if (event === MusicNativeEvent.COMPLETED) {
       const now = Date.now();
       if (now - this.lastCompletedAt < 500) {
@@ -339,6 +336,9 @@ export class MusicPlayerService {
     } else if (event === MusicNativeEvent.ERROR) {
       AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_IS_PLAYING, false);
       MusicLogger.error(PLAYER_TAG, 'native player error: ' + value);
+      // 起播失败：结束切歌过渡，让播控回到暂停/停止态，避免一直停在 PREPARE
+      this.sessionPreparing = false;
+      this.requestSessionSync();
     } else if (event === MusicNativeEvent.TIME) {
       this.handleTime(value);
     } else if (event === MusicNativeEvent.DURATION) {
@@ -387,15 +387,13 @@ export class MusicPlayerService {
       return;
     }
     if (hint === INTERRUPT_HINT_DUCK) {
-      if (this.isPlaying()) {
-        this.player().startFade(0.3, 200);
-      }
+      // 系统已自动压低音量，应用层不再叠加，否则双重压低会几乎听不到；
+      // 部分应用不发送 UNDUCK，叠加的压低还会永久残留
+      MusicLogger.info(PLAYER_TAG, 'audio focus duck (handled by system)');
       return;
     }
     if (hint === INTERRUPT_HINT_UNDUCK) {
-      if (this.isPlaying()) {
-        this.player().startFade(1.0, 200);
-      }
+      MusicLogger.info(PLAYER_TAG, 'audio focus unduck (handled by system)');
       return;
     }
     if (hint === INTERRUPT_HINT_RESUME || hint === INTERRUPT_HINT_UNMUTE) {
@@ -413,10 +411,6 @@ export class MusicPlayerService {
     if (now - this.lastPosUpdate >= 300) {
       this.lastPosUpdate = now;
       AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_POSITION, time);
-    }
-    if (now - this.lastSessionUpdate >= 1000) {
-      this.lastSessionUpdate = now;
-      this.updateSessionPosition(time);
     }
   }
 
@@ -522,6 +516,9 @@ export class MusicPlayerService {
     this.currentIndex = index;
     const song = this.queue[index];
     this.currentSong = song;
+    // 新歌还在换源/准备阶段：会话先上报 PREPARE，起播（PLAYING）后再切到 PLAY，
+    // 通过一次完整的状态变化让系统播控/灵动岛胶囊按新歌元数据刷新
+    this.sessionPreparing = autoPlay;
     this.publishSong(song);
     if (this.mode === MusicPlayMode.SHUFFLE) {
       const position = this.shuffleOrder.indexOf(index);
@@ -546,14 +543,16 @@ export class MusicPlayerService {
     this.persistQueue();
   }
 
-  private publishSong(song: MusicSongInfo): void {
+  private publishSong(song: MusicSongInfo, syncSession: boolean = true): void {
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_SONG_ID, song.id);
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_TITLE, song.title);
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_ARTIST, song.artist);
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_ALBUM, song.album);
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_DURATION, song.duration);
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_POSITION, 0);
-    this.updateSessionMetadata(song);
+    if (syncSession) {
+      this.requestSessionSync();
+    }
     MusicCardService.syncFromPlayer(song.title, song.artist, this.isPlaying(), song.id);
   }
 
@@ -604,6 +603,9 @@ export class MusicPlayerService {
       this.player().prepare(autoPlay);
     } catch (error) {
       MusicLogger.error(PLAYER_TAG, 'open source failed: ' + JSON.stringify(error));
+      // 换源失败不会再有 PLAYING 事件：结束切歌过渡并同步一次，避免播控一直停在 PREPARE
+      this.sessionPreparing = false;
+      this.requestSessionSync();
     }
   }
 
@@ -689,6 +691,8 @@ export class MusicPlayerService {
   seek(timeMs: number): void {
     this.player().seek(timeMs);
     AppStorage.setOrCreate(MusicConstants.KEY_PLAYER_POSITION, timeMs);
+    // 进度跳变后立刻同步一次，让播控中心/胶囊从新位置继续外推
+    this.requestSessionSync();
     this.persistQueue();
   }
 
@@ -857,7 +861,9 @@ export class MusicPlayerService {
       if (index >= 0) {
         this.currentIndex = index;
         this.currentSong = songs[index];
-        this.publishSong(songs[index]);
+        // 启动恢复只回填界面状态，不提前创建/激活 AVSession：
+        // 会话等真正起播时再建，避免系统播控/胶囊把“上次的歌”当成首个快照
+        this.publishSong(songs[index], false);
         // 恢复的队列同样要补齐随机顺序，否则界面显示随机但 next 会退回顺序
         if (this.mode === MusicPlayMode.SHUFFLE) {
           this.buildShuffleOrder(index);
@@ -893,7 +899,7 @@ export class MusicPlayerService {
     this.soundPreset = MusicSoundEffectUtil.normalize(preset);
     this.soundBands = bands.slice();
     this.effectEnabled = this.soundPreset !== 0;
-    MusicSettingsStore.setSoundPreset(preset).catch((error: BusinessError) => {
+    MusicSettingsStore.setSoundPreset(this.soundPreset).catch((error: BusinessError) => {
       MusicLogger.warn(PLAYER_TAG, 'persist sound preset failed');
     });
     MusicSettingsStore.setSoundBands(this.soundBands).catch((error: BusinessError) => {
@@ -914,16 +920,42 @@ export class MusicPlayerService {
     this.player().setEffect(this.soundPreset);
   }
 
-  private async ensureSession(): Promise<void> {
+  /** 会话创建中的共享 Promise：并发调用只会创建一个 AVSession，避免多会话抢占置顶胶囊 */
+  private sessionCreating: Promise<void> | undefined = undefined;
+  /** 会话同步串行队列：同一时刻只有一个 setAVMetadata/setAVPlaybackState 在途，
+   *  期间的多次变更合并成一次，下发时以“当前歌曲 + 当前状态”的最新快照为准，
+   *  避免并发或迟到的旧歌元数据覆盖新歌，导致灵动岛胶囊/播控显示旧歌名 */
+  private sessionSyncRunning: boolean = false;
+  private sessionSyncPending: boolean = false;
+  /** 切歌过渡标记：新歌还在换源/准备阶段，会话先上报 PREPARE，起播（PLAYING/PAUSED）后再切回真实状态 */
+  private sessionPreparing: boolean = false;
+
+  private ensureSession(): Promise<void> {
     if (this.session !== undefined) {
-      return;
+      return Promise.resolve();
     }
+    if (this.sessionCreating === undefined) {
+      const creating = this.createSession();
+      this.sessionCreating = creating;
+      creating.then(() => {
+        // 创建失败（含上下文暂不可用）时清掉占位，允许后续重试
+        if (this.session === undefined && this.sessionCreating === creating) {
+          this.sessionCreating = undefined;
+        }
+      });
+    }
+    return this.sessionCreating;
+  }
+
+  private async createSession(): Promise<void> {
     const context = this.context !== undefined ? this.context : MusicAppContextHolder.tryGetContext();
     if (context === undefined) {
       return;
     }
+    let created: avSession.AVSession | undefined = undefined;
     try {
       const session = await avSession.createAVSession(context, 'AILocalMusic', 'audio');
+      created = session;
       session.on('play', () => {
         this.play();
       });
@@ -946,20 +978,55 @@ export class MusicPlayerService {
       this.session = session;
     } catch (error) {
       MusicLogger.warn(PLAYER_TAG, 'create session failed: ' + JSON.stringify(error));
+      // 创建成功但激活失败时销毁，避免半成品会话残留在系统里抢占置顶胶囊
+      if (created !== undefined) {
+        try {
+          await created.destroy();
+        } catch (destroyError) {
+          MusicLogger.warn(PLAYER_TAG, 'destroy half-created session failed');
+        }
+      }
     }
   }
 
-  private updateSessionMetadata(song: MusicSongInfo): void {
-    this.updateSessionMetadataAsync(song);
+  /** 请求把“当前歌曲 + 当前播放状态”同步到 AVSession；串行合并，最终以最新快照为准 */
+  private requestSessionSync(): void {
+    this.sessionSyncPending = true;
+    this.runSessionSync();
   }
 
-  private async updateSessionMetadataAsync(song: MusicSongInfo): Promise<void> {
+  private runSessionSync(): void {
+    if (this.sessionSyncRunning) {
+      return;
+    }
+    this.runSessionSyncAsync();
+  }
+
+  private async runSessionSyncAsync(): Promise<void> {
+    this.sessionSyncRunning = true;
+    try {
+      while (this.sessionSyncPending) {
+        this.sessionSyncPending = false;
+        await this.pushSessionSnapshot();
+      }
+    } finally {
+      this.sessionSyncRunning = false;
+    }
+  }
+
+  private async pushSessionSnapshot(): Promise<void> {
     await this.ensureSession();
     const session = this.session;
     if (session === undefined) {
       return;
     }
     try {
+      const artwork = await this.ensureArtworkUri();
+      // 以真正下发时刻的歌曲为准：等待期间又切了歌，也不会把旧歌写回去
+      const song = this.currentSong;
+      if (song === undefined) {
+        return;
+      }
       const metadata: avSession.AVMetadata = {
         assetId: '' + song.id,
         title: song.title,
@@ -967,54 +1034,40 @@ export class MusicPlayerService {
         album: song.album,
         duration: song.duration
       };
-      const artwork = await this.ensureArtworkUri();
       if (artwork.length > 0) {
         metadata.mediaImage = artwork;
       }
       await session.setAVMetadata(metadata);
+      await session.setAVPlaybackState(this.buildPlaybackState());
+      MusicLogger.info(PLAYER_TAG, 'session snapshot pushed songId=' + song.id + ' title=' + song.title);
     } catch (error) {
-      MusicLogger.warn(PLAYER_TAG, 'set metadata failed');
+      MusicLogger.warn(PLAYER_TAG, 'session sync failed: ' + JSON.stringify(error));
     }
   }
 
-  private updateSessionState(playing: boolean): void {
-    this.updateSessionStateAsync(playing);
+  /** 会话状态快照：进度只在状态变化/切歌/seek 时上报，播放中的进度由系统按 speed 自行外推 */
+  private buildPlaybackState(): avSession.AVPlaybackState {
+    const playing = AppStorage.get<boolean>(MusicConstants.KEY_PLAYER_IS_PLAYING) === true;
+    let state: avSession.PlaybackState = playing
+      ? avSession.PlaybackState.PLAYBACK_STATE_PLAY
+      : avSession.PlaybackState.PLAYBACK_STATE_PAUSE;
+    let elapsed = AppStorage.get<number>(MusicConstants.KEY_PLAYER_POSITION);
+    if (this.sessionPreparing) {
+      state = avSession.PlaybackState.PLAYBACK_STATE_PREPARE;
+      elapsed = 0;
+    }
+    const playbackState: avSession.AVPlaybackState = {
+      state: state,
+      speed: 1.0,
+      position: { elapsedTime: elapsed === undefined ? 0 : elapsed, updateTime: Date.now() }
+    };
+    return playbackState;
   }
 
-  private async updateSessionStateAsync(playing: boolean): Promise<void> {
-    await this.ensureSession();
-    const session = this.session;
-    if (session === undefined) {
-      return;
-    }
-    try {
-      const state: avSession.AVPlaybackState = {
-        state: playing ? avSession.PlaybackState.PLAYBACK_STATE_PLAY : avSession.PlaybackState.PLAYBACK_STATE_PAUSE
-      };
-      await session.setAVPlaybackState(state);
-    } catch (error) {
-      MusicLogger.warn(PLAYER_TAG, 'set playback state failed');
-    }
-  }
-
-  private updateSessionPosition(time: number): void {
-    this.updateSessionPositionAsync(time);
-  }
-
-  private async updateSessionPositionAsync(time: number): Promise<void> {
-    const session = this.session;
-    if (session === undefined) {
-      return;
-    }
-    try {
-      const state: avSession.AVPlaybackState = {
-        state: avSession.PlaybackState.PLAYBACK_STATE_PLAY,
-        position: { elapsedTime: time, updateTime: Date.now() }
-      };
-      await session.setAVPlaybackState(state);
-    } catch (error) {
-      MusicLogger.warn(PLAYER_TAG, 'set position failed');
-    }
+  /** 播放器真实状态变化（PLAYING/PAUSED）：结束切歌过渡并同步一次会话 */
+  private syncSessionAfterStateChange(): void {
+    this.sessionPreparing = false;
+    this.requestSessionSync();
   }
 
   async ensureBackgroundRunning(): Promise<void> {
@@ -1081,6 +1134,10 @@ export class MusicPlayerService {
       }
       this.session = undefined;
     }
+    // Ability 销毁后如果重建（进程未退出），要能重新创建会话
+    this.sessionCreating = undefined;
+    this.sessionSyncPending = false;
+    this.sessionPreparing = false;
     this.cancelPreloadTimer();
     this.cancelCrossfadeTimer();
     this.crossfading = false;
