@@ -116,23 +116,11 @@ export class MusicSettingsStore {
 
   static async getModel(): Promise<string> {
     const stored = await MusicSettingsStore.getString(MusicConstants.PREF_MODEL, '');
-    // 旧模型名统一迁移到当前官方 ID，避免接口因模型枚举下线而报错
-    if (stored.length === 0 || stored === 'deepseek-chat' || stored === 'deepseek-reasoner' ||
-      stored === 'deepseek-v4-flash' || stored === 'deepseek-v4-flash-vision-exp') {
-      return MusicConstants.DEFAULT_MODEL;
-    }
-    return stored;
+    return stored.length > 0 ? stored : MusicConstants.DEFAULT_MODEL;
   }
 
-  /** 官方 API 的模型 ID 与对外展示名可能不同，界面统一显示可读名称 */
+  /** 模型列表来自接口实时查询（GET /models），展示名直接用模型 ID，不在客户端维护映射 */
   static modelDisplayName(model: string): string {
-    if (model === 'deepseek-flash' || model === 'deepseek-v4.1-flash' ||
-      model === 'deepseek-v4-flash') {
-      return 'DeepSeek-V4.1-Flash';
-    }
-    if (model === 'deepseek-v4-pro' || model === 'deepseek-pro') {
-      return 'DeepSeek-V4-Pro';
-    }
     return model.length > 0 ? model : 'DeepSeek';
   }
 

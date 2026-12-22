@@ -33,6 +33,8 @@ export class MusicDatabase {
     await store.executeSql(MusicSql.CREATE_LYRICS);
     await store.executeSql(MusicSql.CREATE_HISTORY_INDEX);
     await store.executeSql(MusicSql.CREATE_RECOMMEND_RESULT);
+    await store.executeSql(MusicSql.CREATE_TOKEN_USAGE);
+    await store.executeSql(MusicSql.CREATE_TOKEN_USAGE_INDEX);
     await MusicDatabase.ensurePlaylistSortColumn(store);
     MusicDatabase.store = store;
     MusicLogger.info('MusicDatabase', 'database initialized');

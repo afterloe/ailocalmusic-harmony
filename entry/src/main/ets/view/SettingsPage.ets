@@ -9,6 +9,8 @@ import { MusicHistoryEntry, MusicHistoryDayGroup } from '../model/MusicHistoryEn
 import { MusicPlayerService } from '../service/MusicPlayerService';
 import { MusicSoundEffectUtil, MusicSoundPreset, MusicSoundPresetInfo } from '../model/MusicSoundEffect';
 import { MusicRecommendResultDao } from '../db/MusicRecommendResultDao';
+import { MusicTokenUsageDao } from '../db/MusicTokenUsageDao';
+import { MusicTokenUsageDay } from '../model/MusicTokenUsage';
 import { MusicAppContextHolder } from '../common/MusicAppContextHolder';
 import { MusicConstants } from '../common/MusicConstants';
 import { MusicLogger } from '../common/MusicLogger';
@@ -22,10 +24,16 @@ export struct SettingsPage {
   @State model: string = MusicConstants.DEFAULT_MODEL;
   @State modelCustom: boolean = false;
   @State customModel: string = '';
+  /** 接口实时查询到的可用模型（GET /models），不写死 */
+  @State availableModels: string[] = [];
+  @State modelsLoading: boolean = false;
+  @State modelsError: string = '';
   @State aiExpanded: boolean = false;
   @State usageTotal: number = 0;
   @State usagePrompt: number = 0;
   @State usageCompletion: number = 0;
+  /** 近 7 天每天的 token 消耗，用于 AI 推荐模型卡片里的柱状图 */
+  @State tokenDays: MusicTokenUsageDay[] = [];
   @State testing: boolean = false;
   /** AI 推荐顺带生成的听歌口味标签，随最近一次推荐结果更新 */
   @State aiTags: string[] = [];
@@ -100,6 +108,7 @@ export struct SettingsPage {
         this.usagePrompt = stored.promptTokens;
         this.usageCompletion = stored.completionTokens;
       }
+      this.tokenDays = await MusicTokenUsageDao.recentDays(7);
     } catch (error) {
       MusicLogger.warn('SettingsPage', 'load usage failed');
     }
@@ -213,6 +222,55 @@ export struct SettingsPage {
     this.effectEnabled = MusicPlayerService.getInstance().isEffectEnabled();
     this.soundPreset = MusicPlayerService.getInstance().getSoundPreset();
     this.scanFolders = await MusicScanService.getFolders();
+    if (this.keyConfigured) {
+      this.loadModels();
+    }
+  }
+
+  /** 从接口拉取可用模型列表；模型会迭代，不在客户端写死，失败时回退到已保存模型 + 自定义输入 */
+  private async loadModels(): Promise<void> {
+    if (this.modelsLoading) {
+      return;
+    }
+    const key = await MusicSettingsStore.getApiKey();
+    if (key.length === 0) {
+      this.availableModels = [];
+      this.modelsError = '';
+      return;
+    }
+    this.modelsLoading = true;
+    this.modelsError = '';
+    try {
+      const models = await MusicRecommendationService.listModels();
+      this.availableModels = models;
+      if (models.length === 0) {
+        this.modelsError = '接口未返回可用模型，可点「自定义」手动填写模型 ID';
+      } else if (models.indexOf(this.model) >= 0) {
+        // 已保存的模型就在接口列表中：按列表项选中，而不是落在「自定义」
+        this.modelCustom = false;
+        this.customModel = '';
+      }
+    } catch (error) {
+      this.availableModels = [];
+      const message = error instanceof Error ? error.message : '获取模型列表失败';
+      this.modelsError = '获取模型列表失败：' + message;
+    } finally {
+      this.modelsLoading = false;
+    }
+  }
+
+  /** 保存/测试连接时实际使用的模型 ID */
+  private effectiveModel(): string {
+    if (this.modelCustom) {
+      const custom = this.customModel.trim();
+      if (custom.length > 0) {
+        return custom;
+      }
+    }
+    if (this.model.length > 0) {
+      return this.model;
+    }
+    return MusicConstants.DEFAULT_MODEL;
   }
 
   private async loadOverview(): Promise<void> {
@@ -379,11 +437,7 @@ export struct SettingsPage {
           this.keyConfigured = true;
           this.apiKey = '';
         }
-        let model = MusicConstants.DEFAULT_MODEL;
-        if (this.modelCustom) {
-          const custom = this.customModel.trim();
-          model = custom.length > 0 ? custom : MusicConstants.DEFAULT_MODEL;
-        }
+        const model = this.effectiveModel();
         this.model = model;
         await MusicSettingsStore.setString(MusicConstants.PREF_MODEL, model);
       }
@@ -393,6 +447,9 @@ export struct SettingsPage {
         this.lastTagsSig = '';
         this.lastTagsAt = 0;
         this.maybeRefreshTasteTags();
+        if (this.availableModels.length === 0) {
+          this.loadModels();
+        }
       }
     } catch (error) {
       this.toast('保存失败');
@@ -417,6 +474,8 @@ export struct SettingsPage {
       await MusicSettingsStore.setString(MusicConstants.PREF_API_KEY, '');
       this.keyConfigured = false;
       this.apiKey = '';
+      this.availableModels = [];
+      this.modelsError = '';
       this.toast('已清除 API Key');
     } catch (error) {
       this.toast('清除失败');
@@ -516,11 +575,7 @@ export struct SettingsPage {
         this.keyConfigured = true;
         this.apiKey = '';
       }
-      let model = MusicConstants.DEFAULT_MODEL;
-      if (this.modelCustom) {
-        const custom = this.customModel.trim();
-        model = custom.length > 0 ? custom : MusicConstants.DEFAULT_MODEL;
-      }
+      const model = this.effectiveModel();
       this.model = model;
       await MusicSettingsStore.setString(MusicConstants.PREF_MODEL, model);
       await MusicRecommendationService.testConnection();
@@ -770,17 +825,148 @@ export struct SettingsPage {
   }
 
   @Builder
-  ModelChip(custom: boolean, label: string) {
+  ModelChip(value: string, label: string) {
     Text(label)
       .fontSize(12)
-      .fontWeight(this.modelCustom === custom ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(this.modelCustom === custom ? '#FFFFFF' : $r('app.color.music_text_body'))
+      .fontWeight(!this.modelCustom && this.model === value ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(!this.modelCustom && this.model === value ? '#FFFFFF' : $r('app.color.music_text_body'))
       .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-      .backgroundColor(this.modelCustom === custom ? MusicSkin.palette(this.appSkin).accent : $r('app.color.music_bg_subtle'))
+      .backgroundColor(!this.modelCustom && this.model === value
+        ? MusicSkin.palette(this.appSkin).accent
+        : $r('app.color.music_bg_subtle'))
       .borderRadius(16)
+      .margin({ right: 8, bottom: 6 })
       .onClick(() => {
-        this.modelCustom = custom;
+        this.modelCustom = false;
+        this.model = value;
       })
+  }
+
+  @Builder
+  CustomModelChip() {
+    Text('自定义')
+      .fontSize(12)
+      .fontWeight(this.modelCustom ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(this.modelCustom ? '#FFFFFF' : $r('app.color.music_text_body'))
+      .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+      .backgroundColor(this.modelCustom
+        ? MusicSkin.palette(this.appSkin).accent
+        : $r('app.color.music_bg_subtle'))
+      .borderRadius(16)
+      .margin({ right: 8, bottom: 6 })
+      .onClick(() => {
+        this.modelCustom = true;
+      })
+  }
+
+  private tokenWeekTotal(): number {
+    let sum = 0;
+    for (let i = 0; i < this.tokenDays.length; i++) {
+      sum += this.tokenDays[i].totalTokens;
+    }
+    return sum;
+  }
+
+  private tokenMax(): number {
+    let max = 0;
+    for (let i = 0; i < this.tokenDays.length; i++) {
+      if (this.tokenDays[i].totalTokens > max) {
+        max = this.tokenDays[i].totalTokens;
+      }
+    }
+    return max;
+  }
+
+  private tokenBarHeight(value: number): number {
+    const max = this.tokenMax();
+    if (max <= 0 || value <= 0) {
+      return 3;
+    }
+    const height = Math.round(value / max * 54);
+    return height < 4 ? 4 : height;
+  }
+
+  private tokenCountLabel(value: number): string {
+    if (value <= 0) {
+      return '';
+    }
+    if (value >= 1000000) {
+      return (value / 1000000).toFixed(1) + 'M';
+    }
+    if (value >= 10000) {
+      return (value / 1000).toFixed(0) + 'k';
+    }
+    if (value >= 1000) {
+      return (value / 1000).toFixed(1) + 'k';
+    }
+    return '' + value;
+  }
+
+  private tokenDayLabel(day: string, index: number): string {
+    if (index === this.tokenDays.length - 1) {
+      return '今天';
+    }
+    if (day.length >= 10) {
+      return day.substring(5);
+    }
+    return day;
+  }
+
+  @Builder
+  TokenUsageChart() {
+    Column({ space: 8 }) {
+      Row() {
+        Text('近 7 天 Token 消耗')
+          .fontSize(12)
+          .fontColor($r('app.color.music_text_secondary'))
+        Blank()
+        Text('共 ' + this.tokenWeekTotal())
+          .fontSize(11)
+          .fontColor($r('app.color.music_text_tertiary'))
+      }
+      .width('100%')
+
+      Row({ space: 4 }) {
+        ForEach(this.tokenDays, (item: MusicTokenUsageDay, index: number) => {
+          Column({ space: 4 }) {
+            Text(this.tokenCountLabel(item.totalTokens))
+              .fontSize(9)
+              .fontColor($r('app.color.music_text_tertiary'))
+              .maxLines(1)
+            Column()
+              .width('68%')
+              .height(this.tokenBarHeight(item.totalTokens))
+              .borderRadius(4)
+              .backgroundColor(index === this.tokenDays.length - 1
+                ? MusicSkin.palette(this.appSkin).accent
+                : MusicSkin.palette(this.appSkin).tint)
+            Text(this.tokenDayLabel(item.day, index))
+              .fontSize(9)
+              .fontColor(index === this.tokenDays.length - 1
+                ? MusicSkin.palette(this.appSkin).accent
+                : $r('app.color.music_text_tertiary'))
+          }
+          .layoutWeight(1)
+          .height('100%')
+          .justifyContent(FlexAlign.End)
+          .alignItems(HorizontalAlign.Center)
+        }, (item: MusicTokenUsageDay): string => item.day + ':' + item.totalTokens)
+      }
+      .width('100%')
+      .height(92)
+      .alignItems(VerticalAlign.Bottom)
+
+      if (this.tokenWeekTotal() === 0) {
+        Text('暂无消耗记录，生成 AI 推荐后开始统计（包含推荐、口味标签等所有模型调用）')
+          .fontSize(10)
+          .fontColor($r('app.color.music_text_tertiary'))
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .padding(10)
+    .backgroundColor($r('app.color.music_bg_subtle'))
+    .borderRadius(12)
   }
 
   @Builder
@@ -812,6 +998,9 @@ export struct SettingsPage {
       .width('100%')
       .onClick(() => {
         this.aiExpanded = !this.aiExpanded;
+        if (this.aiExpanded && this.keyConfigured && this.availableModels.length === 0) {
+          this.loadModels();
+        }
       })
 
       if (this.aiExpanded) {
@@ -858,22 +1047,54 @@ export struct SettingsPage {
         .width('100%')
         .padding({ left: 4, right: 4 })
 
-        Text('模型')
-          .fontSize(12)
-          .fontColor($r('app.color.music_text_secondary'))
-          .width('100%')
         Row({ space: 8 }) {
-          this.ModelChip(false, MusicSettingsStore.modelDisplayName(MusicConstants.DEFAULT_MODEL))
-          this.ModelChip(true, '自定义')
+          Text('模型')
+            .fontSize(12)
+            .fontColor($r('app.color.music_text_secondary'))
+          if (this.modelsLoading) {
+            LoadingProgress()
+              .width(14)
+              .height(14)
+          }
+          Blank()
+          Text(this.modelsLoading ? '获取中…' : '刷新模型列表')
+            .fontSize(11)
+            .fontColor(MusicSkin.palette(this.appSkin).accent)
+            .padding({ left: 6, right: 2, top: 2, bottom: 2 })
+            .onClick(() => {
+              if (!this.modelsLoading) {
+                this.loadModels();
+              }
+            })
         }
         .width('100%')
+
+        Flex({ wrap: FlexWrap.Wrap }) {
+          if (this.availableModels.length > 0) {
+            ForEach(this.availableModels, (id: string) => {
+              this.ModelChip(id, id)
+            }, (id: string): string => id)
+          } else if (this.model.length > 0) {
+            // 列表还没拉到（未配置 Key / 请求失败）时至少显示已保存的模型，避免空白
+            this.ModelChip(this.model, this.model)
+          }
+          this.CustomModelChip()
+        }
+        .width('100%')
+
+        if (this.modelsError.length > 0) {
+          Text(this.modelsError)
+            .fontSize(10)
+            .fontColor($r('app.color.music_danger'))
+            .width('100%')
+        }
         if (this.modelCustom) {
-          TextInput({ text: this.customModel, placeholder: '输入模型名，如 deepseek-v4-pro' })
+          TextInput({ text: this.customModel, placeholder: '输入模型 ID' })
             .onChange((value: string) => {
               this.customModel = value;
             })
         }
-        Text('官方接口模型 ID：deepseek-flash（对应 DeepSeek-V4.1-Flash）；deepseek-v4.1-flash 是第三方网关的命名。')
+        Text('模型列表通过接口实时查询（GET /models），模型迭代后点「刷新模型列表」即可拿到最新可用模型；也可自定义模型 ID。')
           .fontSize(10)
           .fontColor($r('app.color.music_text_tertiary'))
           .width('100%')
@@ -895,6 +1116,8 @@ export struct SettingsPage {
             })
         }
         .width('100%')
+
+        this.TokenUsageChart()
 
         if (this.usageTotal > 0) {
           Text('上次推荐 Token 参考：总 ' + this.usageTotal +

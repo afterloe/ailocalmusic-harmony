@@ -137,4 +137,17 @@ export class MusicSql {
     'completion_tokens INTEGER DEFAULT 0, ' +
     'total_tokens INTEGER DEFAULT 0, ' +
     'updated_at INTEGER DEFAULT 0)';
+
+  static readonly CREATE_TOKEN_USAGE: string =
+    'CREATE TABLE IF NOT EXISTS token_usage (' +
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
+    'day TEXT NOT NULL DEFAULT \'\', ' +
+    'model TEXT DEFAULT \'\', ' +
+    'prompt_tokens INTEGER DEFAULT 0, ' +
+    'completion_tokens INTEGER DEFAULT 0, ' +
+    'total_tokens INTEGER DEFAULT 0, ' +
+    'created_at INTEGER NOT NULL)';
+
+  static readonly CREATE_TOKEN_USAGE_INDEX: string =
+    'CREATE INDEX IF NOT EXISTS idx_token_usage_created ON token_usage(created_at)';
 }

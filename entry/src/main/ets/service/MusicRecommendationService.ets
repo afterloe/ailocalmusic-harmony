@@ -7,6 +7,7 @@ import { MusicSongDao } from '../db/MusicSongDao';
 import { MusicHistoryDao } from '../db/MusicHistoryDao';
 import { MusicPlaylistDao } from '../db/MusicPlaylistDao';
 import { MusicRecommendResultDao } from '../db/MusicRecommendResultDao';
+import { MusicTokenUsageDao } from '../db/MusicTokenUsageDao';
 import { MusicSettingsStore } from './MusicSettingsStore';
 import { MusicConstants } from '../common/MusicConstants';
 import { MusicLogger } from '../common/MusicLogger';
@@ -61,6 +62,14 @@ interface MusicStreamChoice {
 interface MusicStreamPayload {
   choices?: MusicStreamChoice[];
   usage?: MusicTokenUsage;
+}
+
+interface MusicModelListEntry {
+  id?: string;
+}
+
+interface MusicModelListResponse {
+  data?: MusicModelListEntry[];
 }
 
 class MusicChatResult {
@@ -651,6 +660,84 @@ export class MusicRecommendationService {
     return base + '/chat/completions';
   }
 
+  private static buildModelsUrl(baseUrl: string): string {
+    let base = MusicRecommendationService.normalizeBaseUrl(baseUrl);
+    const chatSuffix = '/chat/completions';
+    if (base.endsWith(chatSuffix)) {
+      base = base.substring(0, base.length - chatSuffix.length);
+    }
+    return base + '/models';
+  }
+
+  /**
+   * 查询接口当前可用的模型列表（GET {baseUrl}/models）。
+   * 模型会持续迭代上线/下线，不在客户端写死；界面直接展示接口返回的模型 ID。
+   */
+  static async listModels(): Promise<string[]> {
+    const apiKey = await MusicSettingsStore.getApiKey();
+    if (apiKey.length === 0) {
+      return [];
+    }
+    const baseUrl = await MusicRecommendationService.getBaseUrl();
+    const url = MusicRecommendationService.buildModelsUrl(baseUrl);
+    const headers: Record<string, string> = {
+      'Accept': 'application/json',
+      'Authorization': 'Bearer ' + apiKey
+    };
+    const options: http.HttpRequestOptions = {
+      method: http.RequestMethod.GET,
+      header: headers,
+      expectDataType: http.HttpDataType.STRING,
+      connectTimeout: 10000,
+      readTimeout: 15000
+    };
+    const request = http.createHttp();
+    try {
+      const response = await request.request(url, options);
+      const code = response.responseCode;
+      const raw = response.result;
+      const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
+      if (code !== 200) {
+        throw new Error('HTTP ' + code + ': ' + text.substring(0, 200));
+      }
+      const parsed = JSON.parse(text) as MusicModelListResponse;
+      const models: string[] = [];
+      const seen: Set<string> = new Set<string>();
+      if (parsed.data !== undefined && Array.isArray(parsed.data)) {
+        for (let i = 0; i < parsed.data.length; i++) {
+          const entry = parsed.data[i];
+          const id = entry !== undefined && typeof entry.id === 'string' ? entry.id.trim() : '';
+          if (id.length > 0 && !seen.has(id)) {
+            seen.add(id);
+            models.push(id);
+          }
+        }
+      }
+      return models;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ('' + error);
+      MusicLogger.warn(RECOMMEND_TAG, 'list models failed: ' + message);
+      throw error instanceof Error ? error : new Error('获取模型列表失败');
+    } finally {
+      request.destroy();
+    }
+  }
+
+  /** 记录一次模型调用的 token 消耗；接口未返回 usage 时由调用方估算后再补记 */
+  private static recordTokenUsage(model: string, chat: MusicChatResult): void {
+    const prompt = chat.promptTokens > 0 ? chat.promptTokens : 0;
+    const completion = chat.completionTokens > 0 ? chat.completionTokens : 0;
+    let total = chat.totalTokens;
+    if (total <= 0) {
+      total = prompt + completion;
+    }
+    if (total <= 0) {
+      return;
+    }
+    // DAO 内部已做异常兜底，这里不阻塞主流程
+    MusicTokenUsageDao.add(model, prompt, completion, total);
+  }
+
   /**
    * 推荐主链路：候选曲库放 system 消息（稳定前缀，命中 DeepSeek 硬盘缓存按缓存价计费），
    * 每次变化的任务参数（数量/主题/额外偏好）放 user 消息。
@@ -734,6 +821,8 @@ export class MusicRecommendationService {
       result.promptTokens = Math.round((systemPrompt.length + userPrompt.length) / 2);
       result.completionTokens = Math.round((chat.content.length + chat.reasoning.length) / 2);
       result.totalTokens = result.promptTokens + result.completionTokens;
+      // usage 缺失时 requestChat/Stream 不会记账，这里用估算值补记一笔
+      MusicTokenUsageDao.add(model, result.promptTokens, result.completionTokens, result.totalTokens);
     } else {
       result.promptTokens = chat.promptTokens;
       result.completionTokens = chat.completionTokens;
@@ -1587,6 +1676,7 @@ export class MusicRecommendationService {
         result.cacheHitTokens = parsed.usage.prompt_cache_hit_tokens !== undefined
           ? parsed.usage.prompt_cache_hit_tokens : 0;
       }
+      MusicRecommendationService.recordTokenUsage(model, result);
       return result;
     } finally {
       request.destroy();
@@ -1820,6 +1910,7 @@ export class MusicRecommendationService {
     result.completionTokens = state.completionTokens;
     result.totalTokens = state.totalTokens;
     result.cacheHitTokens = state.cacheHitTokens;
+    MusicRecommendationService.recordTokenUsage(model, result);
     return result;
   }
 
