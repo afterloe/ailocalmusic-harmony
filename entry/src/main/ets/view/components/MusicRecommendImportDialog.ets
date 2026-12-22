@@ -326,7 +326,7 @@ export struct MusicRecommendImportDialog {
               .fontSize(18)
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.music_text_primary'))
-            Text('把其他大模型生成的歌单导入 AI 推荐')
+            Text('导入其他 AI 生成的歌单')
               .fontSize(11)
               .fontColor($r('app.color.music_text_secondary'))
           }
@@ -347,7 +347,7 @@ export struct MusicRecommendImportDialog {
         }
         .width('100%')
 
-        Text('1. 保存曲库 TXT；2. 在外部模型聊天里用附件选择该文件；3. 复制提示词发送；4. 把返回的 JSON 粘贴/导入。')
+        Text('保存曲库文件 → 发给其他 AI 并附上提示词 → 把回复粘贴到下方')
           .fontSize(11)
           .fontColor($r('app.color.music_text_secondary'))
           .width('100%')
@@ -379,7 +379,7 @@ export struct MusicRecommendImportDialog {
         }
         .width('100%')
 
-        Text('保存时会弹出系统文件保存框（默认文件名 AI本地曲库_时间.txt），可自己选下载/文档目录；保存后在外部模型聊天里用附件选择它。')
+        Text('保存后在外部 AI 对话中作为附件发送')
           .fontSize(10)
           .fontColor($r('app.color.music_text_tertiary'))
           .width('100%')
@@ -410,11 +410,6 @@ export struct MusicRecommendImportDialog {
             })
         }
         .width('100%')
-
-        Text('提示词会要求模型读取附件曲库，并只输出可导入的 JSON。')
-          .fontSize(10)
-          .fontColor($r('app.color.music_text_tertiary'))
-          .width('100%')
 
         if (this.promptError.length > 0) {
           Text(this.promptError)

@@ -788,7 +788,7 @@ export struct SettingsPage {
           }, (group: MusicHistoryDayGroup): string => this.historyGroupKey(group))
         }
       } else {
-        Text('点击展开，查看看最近 7 天的播放记录')
+        Text('点击查看最近 7 天的播放记录')
           .fontSize(11)
           .fontColor($r('app.color.music_text_tertiary'))
           .width('100%')
@@ -957,7 +957,7 @@ export struct SettingsPage {
       .alignItems(VerticalAlign.Bottom)
 
       if (this.tokenWeekTotal() === 0) {
-        Text('暂无消耗记录，生成 AI 推荐后开始统计（包含推荐、口味标签等所有模型调用）')
+        Text('暂无消耗记录')
           .fontSize(10)
           .fontColor($r('app.color.music_text_tertiary'))
           .width('100%')
@@ -1020,7 +1020,7 @@ export struct SettingsPage {
           })
         if (this.keyConfigured) {
           Row({ space: 8 }) {
-            Text('已保存 Key（系统资产存储加密），界面不显示')
+            Text('已保存 Key')
               .fontSize(11)
               .fontColor($r('app.color.music_text_secondary'))
             Blank()
@@ -1094,10 +1094,6 @@ export struct SettingsPage {
               this.customModel = value;
             })
         }
-        Text('模型列表通过接口实时查询（GET /models），模型迭代后点「刷新模型列表」即可拿到最新可用模型；也可自定义模型 ID。')
-          .fontSize(10)
-          .fontColor($r('app.color.music_text_tertiary'))
-          .width('100%')
 
         Row({ space: 10 }) {
           Button(this.testing ? '测试中...' : '测试连接')
@@ -1120,19 +1116,19 @@ export struct SettingsPage {
         this.TokenUsageChart()
 
         if (this.usageTotal > 0) {
-          Text('上次推荐 Token 参考：总 ' + this.usageTotal +
+          Text('上次推荐消耗：总 ' + this.usageTotal +
             '（输入 ' + this.usagePrompt + ' / 输出 ' + this.usageCompletion + '）')
             .fontSize(11)
             .fontColor($r('app.color.music_text_secondary'))
             .width('100%')
         }
 
-        Text('推荐时只发送本地筛选后的候选曲库与近 7 天听歌记录到 DeepSeek；API Key 保存在系统资产存储（AssetStore）中。')
+        Text('推荐时仅上传曲库文字信息，不会上传音频文件')
           .fontSize(11)
           .fontColor($r('app.color.music_text_tertiary'))
           .width('100%')
       }
-      Text('已支持小艺 A2A：小艺可通过语音获取本地歌曲、生成推荐并写入 AI 推荐。智能体 ID 在小艺开放平台配置，应用内无需填写。')
+      Text('支持小艺语音找歌和推荐')
         .fontSize(11)
         .fontColor($r('app.color.music_text_tertiary'))
         .width('100%')
@@ -1203,11 +1199,6 @@ export struct SettingsPage {
         .fontSize(11)
         .fontColor($r('app.color.music_text_secondary'))
         .width('100%')
-
-      Text('说明：人声增强与环绕声场由应用内音频算法处理；系统模式跟随设备音频处理。')
-        .fontSize(11)
-        .fontColor($r('app.color.music_text_tertiary'))
-        .width('100%')
     }
     .width('100%')
     .padding(16)
@@ -1220,8 +1211,8 @@ export struct SettingsPage {
     Column({ space: 10 }) {
       this.CardTitle('音乐库')
       Text(this.folderSelectable
-        ? '授权一次文件夹后，歌曲页「一键扫描」会自动扫描这些目录（含 .lrc 歌词）'
-        : '当前系统不支持文件夹选择，可直接导入歌曲文件；歌词可在歌曲菜单中单独导入')
+        ? '授权文件夹后，在歌曲页「一键扫描」即可导入歌曲和歌词'
+        : '当前系统不支持文件夹选择，可直接导入歌曲文件')
         .fontSize(11)
         .fontColor($r('app.color.music_text_secondary'))
         .width('100%')

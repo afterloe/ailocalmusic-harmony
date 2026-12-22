@@ -95,7 +95,7 @@ export struct MusicRecommendCustomDialog {
             .fontSize(13)
             .fontColor($r('app.color.music_text_body'))
             .width('100%')
-          TextInput({ text: this.themeText, placeholder: '留空则综合推荐，如「适合跑步的高燃歌曲」' })
+          TextInput({ text: this.themeText, placeholder: '留空为综合推荐，如：适合跑步的歌' })
             .onChange((value: string) => {
               this.themeText = value;
             })
@@ -153,11 +153,6 @@ export struct MusicRecommendCustomDialog {
           }
         }
         .width('100%')
-
-        Text('默认会排除上次推荐过的歌曲，保证每次推荐都有新鲜感')
-          .fontSize(11)
-          .fontColor($r('app.color.music_text_tertiary'))
-          .width('100%')
 
         Row({ space: 10 }) {
           Button('取消')

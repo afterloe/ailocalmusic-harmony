@@ -191,10 +191,10 @@ export struct RecommendPage {
 
   private customSummary(): string {
     let text = '数量 ' + this.recommendCount +
-      (this.recommendTheme.length > 0 ? (' · 主题：' + this.recommendTheme) : ' · 无主题');
-    text = text + (this.excludePlaylistIds.length > 0
-      ? (' · 排除 ' + this.excludePlaylistIds.length + ' 个歌单')
-      : ' · 排除上次推荐') + ' · 近 7 天听过的优先排除';
+      (this.recommendTheme.length > 0 ? (' · 主题：' + this.recommendTheme) : ' · 综合推荐');
+    if (this.excludePlaylistIds.length > 0) {
+      text = text + ' · 排除 ' + this.excludePlaylistIds.length + ' 个歌单';
+    }
     return text;
   }
 
@@ -558,19 +558,10 @@ export struct RecommendPage {
               .width('100%')
             }
 
-            Text(this.result.fromLocal
-              ? '以上推荐由本机智能根据你的曲库与听歌习惯生成，仅供参考；歌曲信息来自你的本地曲库。'
-              : '以上推荐文字、推荐理由均由 AI 生成，仅供参考；歌曲信息来自你的本地曲库。')
+            Text(this.result.fromLocal ? '本机生成，仅供参考' : '内容由 AI 生成，仅供参考')
               .fontSize(10)
               .fontColor($r('app.color.music_text_tertiary'))
               .width('100%')
-
-            if (!this.loading && typeof this.result.model === 'string' && this.result.model.length > 0) {
-              Text('使用模型：' + MusicSettingsStore.modelDisplayName(this.result.model))
-                .fontSize(11)
-                .fontColor($r('app.color.music_text_tertiary'))
-                .width('100%')
-            }
 
             if (this.loading) {
               Row({ space: 6 }) {
@@ -683,7 +674,7 @@ export struct RecommendPage {
             Text('还没有推荐结果')
               .fontSize(15)
               .fontColor($r('app.color.music_text_primary'))
-            Text('点击「生成推荐」开始，或在右上角「导入」粘贴其他大模型的推荐；生成推荐需先在设置中填写 DeepSeek API Key')
+            Text('点击「生成推荐」开始')
               .fontSize(12)
               .fontColor($r('app.color.music_text_secondary'))
               .textAlign(TextAlign.Center)

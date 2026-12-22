@@ -758,7 +758,7 @@ struct MusicImportOverlay {
             this.Dot(1, MusicSkin.palette(this.appSkin).bright)
             this.Dot(2, MusicSkin.palette(this.appSkin).accent)
           }
-          Text('仅在本机匹配，不会上传你的文件')
+          Text('本机处理，不会上传文件')
             .fontSize(10)
             .fontColor($r('app.color.music_text_tertiary'))
           Blank()
